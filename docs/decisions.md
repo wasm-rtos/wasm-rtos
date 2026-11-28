@@ -1469,3 +1469,95 @@ whole system saved and restored), the kernel's tests through
 wasm-rtos-vm's `check.sh` (91/91, also paged), and on the boards a linked
 task swapped out inside the library and back with 3 frames on the store
 (ESP32, Black Pill).
+
+## 18. A task is a store
+
+**Decided (2026-11-28), being built.** On
+wasm-rtos-vm decision 25: «я хочу сделать правильней».
+
+### Problem
+
+What a task owns in the interpreter is held by five things of the
+kernel's own: `wasm_module` with `module_shared`, `wasm_instance`,
+`wasm_runtime`, `swapped_memory` while it is swapped out, and its
+`memory_account`, to which every interpreter allocation is charged
+through a global switched around each piece of work (`OS_HEAP_ENTER`,
+six places) and an account pointer before each allocation. A program's
+module shared by its processes (decision 9) is charged to the one that
+parsed it; freed after that task is deleted, the kernel writes its count
+into the freed task (AddressSanitizer: two tasks spawned of one program,
+the first deleted, then the second). A program importing a memory its
+loader made cannot swap out (decision 17: nobody owns the memory to keep
+it apart). A task can be measured (`interpreter_bytes`, only with
+`OS_HAS_MEMORY_ACCOUNTING`) but not held to a limit.
+
+### Decision
+
+**Each task is one store of the interpreter** (wasm-rtos-vm decision 25),
+whose host is the task.
+
+- **Made in it**: the task's runtime, its instance, the module of a task
+  the host created from its own bytes (`os_task_create`), and whatever
+  its loader builds. Deleting the task frees the store: one call instead
+  of the module, instance and memory freed in their order.
+- **Programs (decision 9)**: the program's module is the engine's, loaded
+  with no store; the program asks to be told when its last instance goes
+  (`wm_module_on_unused`) and frees it then. `module_users` and
+  `module_shared` go; "freed while no process has an instance, parsed
+  again when one comes back" is what the engine's count says.
+- **Memory of a task**: `interpreter_bytes` is the store's bytes
+  (`wm_store_bytes`), in every build that counts them; what is shared
+  (programs' modules, the code cache, host functions, WASI) is charged
+  to no task, and the system reports it once (a field in the system's
+  memory usage). `OS_HAS_MEMORY_ACCOUNTING`, `g_os_memory_account`,
+  `OS_HEAP_ENTER` and the header before each allocation go.
+- **A memory limit per task**: `os_task_set_memory_limit(task, bytes)`
+  (0: none) sets the store's (`wm_store_limit`). Over it the task's
+  allocation fails as if the heap were full: it does not start
+  (`OS_STATUS_OUT_OF_MEMORY`), its `memory.grow` returns -1, or it ends
+  with `OS_TASK_EXIT_WASM_ERROR`; the other tasks and the kernel go on.
+- **Swap (decisions 4, 17)**: swapping out releases the store
+  (`wm_store_release`): everything but its memory goes, the memory's
+  frames to the page store. Coming back, the instance is made in the
+  same store on that memory. `swapped_memory` goes, and with it the
+  detaching back on a failed swap-in; a program importing a memory its
+  loader made swaps out as any (decision 17's `OS_STATUS_UNSUPPORTED`
+  goes).
+- **Loaders (decision 16)**: `build` is given the task's store and makes
+  everything in it; back from swap it is given the store's memory, as
+  now. `free` frees the loader's own state only: what it made in the
+  store goes with the store. A loader written before (only dylink's)
+  changes with it.
+- **Host functions and WASI's** stay the kernel's, shared, made once,
+  charged to no task (as now).
+
+### Why
+
+- The task is the process; the interpreter's store is its process: one
+  owner, so the hole of decision 9 cannot happen, and five fields become
+  one.
+- A limit is what keeps one program from taking the heap from the others,
+  the memory side of "one program does not take the system down".
+
+### Instead
+
+- **Charge shared modules to no task** (about 20 lines in `os.c`): fixes
+  the hole only.
+- **Keep the account pointer before each allocation, pointing to the
+  store's account**: right, and no longer needed once the engine counts
+  a store's bytes.
+- **The limit in a program's wasm-rtos.app section**: later, on top of
+  `os_task_set_memory_limit`; who may set it (the host, a parent) is
+  that decision's.
+
+### Steps
+
+| # | What | Where |
+|---|---|---|
+| 1 | vm decision 25 built and merged | wasm-rtos-vm |
+| 2 | A store per task; create, delete, the loader's `build` in it | `os.c`, `task.c` |
+| 3 | Programs on `wm_module_on_unused` | `program.c` |
+| 4 | Memory usage from the store; the accounting header and globals out; `os_task_set_memory_limit` | `os.c`, `os.h` |
+| 5 | Swap and deep sleep through `wm_store_release`; a loader's memory swaps out | `snapshot.c`, `system.c` |
+| 6 | Tests: two processes of a program, the first deleted (the hole); a task over its limit ends alone; swap of a program importing a loader's memory; memory usage of shared and own; the suite with every memory paged | wasm-rtos-tests |
+| 7 | Boards: ESP32, Black Pill, the Uno's mini OS | board tests |
