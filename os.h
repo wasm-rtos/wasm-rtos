@@ -809,7 +809,9 @@ OsStatus os_task_get_return_values(
  * exactly in every build. interpreter_bytes is everything the interpreter
  * allocated for the task, its store's (decision 18: stack, memory, the
  * module it parsed for itself, tables, names, types and the like), and
- * needs OS_HAS_MEMORY_ACCOUNTING=1; otherwise it is 0 and total_bytes
+ * needs OS_HAS_MEMORY_ACCOUNTING=1 with the interpreter built with
+ * WM_STORE_BYTES=1 (a header before each of its allocations); otherwise
+ * it is 0 and total_bytes
  * leaves that metadata out. A program's module shared by its processes,
  * host functions and WASI's are the engine's, in no task's. Predecoded code is a cache every
  * task shares: made at a function's first call, dropped when memory is
@@ -835,12 +837,14 @@ typedef struct OsTaskMemoryUsage
 
 OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage);
 /*
- * At most bytes of interpreter memory for the task (its store, decision
- * 18); 0, the default, is none. Over it the task's allocation fails as if
- * the heap were full: memory.grow gives -1, a swap-in or restart that needs
- * more is refused, and the task fails alone; the others go on. It holds
- * from now on, also for what the task already has (none of it is freed).
- * Needs a build that counts a store's bytes (not AVR).
+ * At most bytes of linear memory and tables for the task (decision 18): what
+ * a program can grow by while it runs. The interpreter asks before the
+ * task's memory or a table is made or grows; over the limit memory.grow and
+ * table.grow give -1, and a memory the task would need is not made (a
+ * swap-in or restart refused); the task fails alone, the others go on.
+ * What an instance takes besides is fixed when it is made. 0, the default:
+ * none. It holds from now on, also for what the task already has (none of
+ * it is freed). In every build, AVR too: nothing is counted for it.
  */
 OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes);
 

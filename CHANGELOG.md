@@ -7,8 +7,10 @@
   it. A program's module shared by its processes is the engine's,
   charged to none of them, freed after its last instance: deleting the
   process that parsed it first no longer writes into freed memory under
-  `OS_HAS_MEMORY_ACCOUNTING`. `os_task_set_memory_limit`: a task over
-  its limit is refused memory alone. Swapping out keeps the memory in the
+  `OS_HAS_MEMORY_ACCOUNTING` (with the interpreter's `WM_STORE_BYTES=1`).
+  `os_task_set_memory_limit`: a task's linear memory and tables held to a
+  limit, asked by the interpreter before they grow; over it the task is
+  refused alone, in every build. Swapping out keeps the memory in the
   store, so a program importing its loader's memory swaps out too.
   `OsLoader.build` is given the store. The accounting header, its global
   and `OS_HEAP_ENTER` go.

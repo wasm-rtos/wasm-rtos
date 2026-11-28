@@ -363,10 +363,12 @@ struct OsTask
     void* loader_process;
     /*
      * What the task has in the interpreter (decision 18): its runtime,
-     * instances, memory, the module it parsed for itself, held to its memory
-     * limit; made with the task's first instance, freed with the task.
+     * instances, memory, the module it parsed for itself; made with the
+     * task's first instance, freed with the task.
      */
     WmStore* store;
+    /* At most this many bytes of linear memory and tables (os_task_set_memory_limit); 0: none. */
+    size_t memory_limit;
 
     struct OsTask* previous;
     struct OsTask* next;

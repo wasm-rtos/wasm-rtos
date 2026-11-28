@@ -1506,17 +1506,20 @@ whose host is the task.
   `module_shared` go; "freed while no process has an instance, parsed
   again when one comes back" is what the engine's count says.
 - **Memory of a task**: `interpreter_bytes` is the store's bytes
-  (`wm_store_bytes`), in every build that counts them; what is shared
+  (`wm_store_bytes`) where the interpreter counts them (`WM_STORE_BYTES=1`,
+  with `OS_HAS_MEMORY_ACCOUNTING`); what is shared
   (programs' modules, the code cache, host functions, WASI) is charged
   to no task, and the system reports it once (a field in the system's
   memory usage). `OS_HAS_MEMORY_ACCOUNTING`, `g_os_memory_account`,
   `OS_HEAP_ENTER` and the header before each allocation go.
 - **A memory limit per task**: `os_task_set_memory_limit(task, bytes)`
-  (0: none) sets the store's (`wm_store_limit`). The store lives as long
-  as the task, through swaps, so the limit holds in it. Over it the task's
-  allocation fails as if the heap were full: its `memory.grow` returns -1,
-  a swap-in that needs more is refused; the other tasks and the kernel go
-  on.
+  (0: none) of its linear memory and tables, kept in the task. The
+  interpreter asks the kernel before the task's memory or a table is made
+  or grows (`wm_set_store_growing`, the store's host is the task), as it
+  asks the page store before frames are promised. Over it `memory.grow`
+  and `table.grow` give -1 and a memory the task would need is not made;
+  the other tasks and the kernel go on. Nothing is counted for it: every
+  build has it, AVR too.
 - **Swap (decisions 4, 17)**: swapping out releases the store
   (`wm_store_release`): everything but its memory goes, the memory's
   frames to the page store. Coming back, the instance is made in the
@@ -1581,7 +1584,12 @@ whose host is the task.
 - The global "account now", the six `OS_HEAP_ENTER` places, the account
   pointer before each allocation and the kernel's allocator go:
   `interpreter_bytes` is the store's (`OS_HAS_MEMORY_ACCOUNTING`, kept as
-  the switch that reports it).
+  the switch that reports it, which needs the interpreter's
+  `WM_STORE_BYTES=1`: the kernel refuses to build otherwise).
+- Built first with the limit as a number of every byte of the store, the
+  count always on (vm decision 25): about 300 bytes more a task on the
+  boards. Changed: the kernel answers the interpreter's question before
+  growth, and the count is only for the report.
 - Lines: 201 in, 301 out in the kernel's sources.
 
 ### Checks
@@ -1592,8 +1600,9 @@ whose host is the task.
   one program, the one that parsed the module deleted first, the other
   ends (the hole of decision 9, reproduced before under AddressSanitizer
   with a program spawned twice); a task with its own module charged for
-  it, a process of the program not; a task held to three pages more gets
-  three, memory.grow then -1, it ends as it chose, another grows by 63.
+  it, a process of the program not; a task held to its memory and three
+  pages more gets three, memory.grow then -1, it ends as it chose,
+  another grows by 63.
 - dylink's test, a program importing its memory swapped out and back
   (decision 17's `OS_STATUS_UNSUPPORTED` gone).
 - Broken on purpose: the program's module charged to a task's store,

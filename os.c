@@ -129,6 +129,7 @@ static WmResult os_loader_host_import(
     WmExtern* out
 );
 static OsStatus os_wasm_result_to_status(WmResult result);
+static int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t bytes);
 static OsStatus os_check_module_imports(OsTaskHandle task, const struct OsImportLink* link);
 static const char* os_detect_entry_function(const WmInstance* instance);
 static OsStatus os_validate_entry_function(OsTaskHandle task);
@@ -150,6 +151,7 @@ OsStatus os_init(void)
 #if OS_HAS_PROCESSES
     g_os.spawned_task_count = 0U;
 #endif
+    wm_set_store_growing(os_store_growing);
     g_os.initialized = 1U;
     os_clear_last_error();
 
@@ -397,6 +399,22 @@ OsStatus os_read_app_metadata(const uint8_t* bytes, uint32_t size, OsAppMetadata
 }
 
 
+#if OS_HAS_MEMORY_ACCOUNTING && !WM_STORE_BYTES
+#error "OS_HAS_MEMORY_ACCOUNTING reports what the task's store counts: build the interpreter with WM_STORE_BYTES=1"
+#endif
+
+/*
+ * The interpreter asks before a task's memory or a table is made or grows (vm decision 25): bytes is what the
+ * task's memories and tables would then hold. A store that is no task's (a loader's own, a host's) may grow.
+ */
+static int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t bytes)
+{
+    OsTaskHandle task = (OsTaskHandle)host;
+    (void)store;
+    (void)kind;
+    return task == NULL || task->memory_limit == 0U || bytes <= task->memory_limit;
+}
+
 OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes)
 {
     if (task == NULL)
@@ -407,12 +425,8 @@ OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes)
     {
         return OS_STATUS_TASK_NOT_FOUND;
     }
-    /* The store lives as long as the task, through swaps: the limit holds in it. */
-    if (task->store == NULL)
-    {
-        return OS_STATUS_BUSY;
-    }
-    wm_store_limit(task->store, bytes);
+    /* Asked by the interpreter before the task's memory or a table grows (os_store_growing). */
+    task->memory_limit = bytes;
     return OS_STATUS_OK;
 }
 
