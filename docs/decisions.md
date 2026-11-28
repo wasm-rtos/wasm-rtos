@@ -1472,8 +1472,8 @@ task swapped out inside the library and back with 3 frames on the store
 
 ## 18. A task is a store
 
-**Decided (2026-11-28), being built.** On
-wasm-rtos-vm decision 25: «я хочу сделать правильней».
+**Decided and built (2026-11-28).** On wasm-rtos-vm decision 25: «я хочу
+сделать правильней».
 
 ### Problem
 
@@ -1512,10 +1512,11 @@ whose host is the task.
   memory usage). `OS_HAS_MEMORY_ACCOUNTING`, `g_os_memory_account`,
   `OS_HEAP_ENTER` and the header before each allocation go.
 - **A memory limit per task**: `os_task_set_memory_limit(task, bytes)`
-  (0: none) sets the store's (`wm_store_limit`). Over it the task's
-  allocation fails as if the heap were full: it does not start
-  (`OS_STATUS_OUT_OF_MEMORY`), its `memory.grow` returns -1, or it ends
-  with `OS_TASK_EXIT_WASM_ERROR`; the other tasks and the kernel go on.
+  (0: none) sets the store's (`wm_store_limit`). The store lives as long
+  as the task, through swaps, so the limit holds in it. Over it the task's
+  allocation fails as if the heap were full: its `memory.grow` returns -1,
+  a swap-in that needs more is refused; the other tasks and the kernel go
+  on.
 - **Swap (decisions 4, 17)**: swapping out releases the store
   (`wm_store_release`): everything but its memory goes, the memory's
   frames to the page store. Coming back, the instance is made in the
@@ -1552,12 +1553,52 @@ whose host is the task.
 
 ### Steps
 
-| # | What | Where |
-|---|---|---|
-| 1 | vm decision 25 built and merged | wasm-rtos-vm |
-| 2 | A store per task; create, delete, the loader's `build` in it | `os.c`, `task.c` |
-| 3 | Programs on `wm_module_on_unused` | `program.c` |
-| 4 | Memory usage from the store; the accounting header and globals out; `os_task_set_memory_limit` | `os.c`, `os.h` |
-| 5 | Swap and deep sleep through `wm_store_release`; a loader's memory swaps out | `snapshot.c`, `system.c` |
-| 6 | Tests: two processes of a program, the first deleted (the hole); a task over its limit ends alone; swap of a program importing a loader's memory; memory usage of shared and own; the suite with every memory paged | wasm-rtos-tests |
-| 7 | Boards: ESP32, Black Pill, the Uno's mini OS | board tests |
+| # | What | Where | Status |
+|---|---|---|---|
+| 1 | vm decision 25 built | wasm-rtos-vm | done |
+| 2 | A store per task; create, delete, the loader's `build` in it | `os.c`, `task.c` | done |
+| 3 | Programs on `wm_module_on_unused` | `program.c` | done |
+| 4 | Memory usage from the store; the accounting header and globals out; `os_task_set_memory_limit` | `os.c`, `os.h` | done |
+| 5 | Swap and deep sleep through `wm_store_release`; a loader's memory swaps out | `snapshot.c`, `system.c` | done |
+| 6 | Tests: two processes of a program, the first deleted (the hole); a task over its limit ends alone; swap of a program importing a loader's memory; memory usage of shared and own; the suite with every memory paged | wasm-rtos-tests, wasm-rtos-dylink | done |
+| 7 | Boards: ESP32, Black Pill, the Uno's mini OS | board tests | |
+
+### Built
+
+- The task's store is made with its first instance and freed with the
+  task; dying, the task's store gives back everything, memory included
+  (`os_task_cleanup_wasm`); swapping out, all but the memory
+  (`os_task_release_wasm`), and a swap-in that fails does the same, so
+  the task can come back later. The store frees the task's objects in its
+  own order: the loader's instances before the module the task parsed for
+  itself, which the first build freed too early (AddressSanitizer).
+- `OsLoader.build` is given the task's store before the program: a loader
+  built before (only dylink's) changes with it.
+- A program's module is the engine's (`wm_module_load`, no store) and the
+  program frees it when told of its last instance. The engine counts
+  instances, not holders: after an instance that failed, the task asks
+  for the program's module again before it tries once more.
+- The global "account now", the six `OS_HEAP_ENTER` places, the account
+  pointer before each allocation and the kernel's allocator go:
+  `interpreter_bytes` is the store's (`OS_HAS_MEMORY_ACCOUNTING`, kept as
+  the switch that reports it).
+- Lines: 201 in, 301 out in the kernel's sources.
+
+### Checks
+
+- wasm-rtos-tests, 92 tests (91 and `task_store`), plain and with every
+  memory paged; every configuration the CI builds, with `-Werror`.
+  `task_store`, 11 checks, also under AddressSanitizer: two processes of
+  one program, the one that parsed the module deleted first, the other
+  ends (the hole of decision 9, reproduced before under AddressSanitizer
+  with a program spawned twice); a task with its own module charged for
+  it, a process of the program not; a task held to three pages more gets
+  three, memory.grow then -1, it ends as it chose, another grows by 63.
+- dylink's test, a program importing its memory swapped out and back
+  (decision 17's `OS_STATUS_UNSUPPORTED` gone).
+- Broken on purpose: the program's module charged to a task's store,
+  swapping out that frees the memory, a module never freed: the suite
+  fails; a failed swap-in that frees the memory: dylink's test fails.
+- `instance_fail` and `code_store` fail under AddressSanitizer before
+  this change as after (they measure the heap and time); plain, they
+  pass.

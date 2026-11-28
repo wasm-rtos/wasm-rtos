@@ -240,12 +240,8 @@ OsStatus os_schedule(void)
     task->state = OS_TASK_RUNNING;
     os_recalculate_task_counters();
 
-    {
-        /* Lazy compilation and memory.grow happen while the task runs. */
-        OS_HEAP_ENTER(task);
-        run_result = os_run_task_slice(task);
-        OS_HEAP_LEAVE();
-    }
+    /* memory.grow while it runs is charged to the task's store by the interpreter itself. */
+    run_result = os_run_task_slice(task);
     ++task->run_count;
     os_task_count_fuel(task);
 

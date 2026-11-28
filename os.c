@@ -8,67 +8,6 @@
 #endif
 #endif
 
-#if OS_HAS_MEMORY_ACCOUNTING
-
-/* Where interpreter allocations are charged now (NULL: nowhere). */
-OsMemoryAccount* g_os_memory_account;
-
-static void* os_vm_allocate(void* pointer, size_t size)
-{
-    OsMemoryHeader* header = pointer != NULL ? (OsMemoryHeader*)pointer - 1 : NULL;
-    OsMemoryAccount* account = header != NULL ? header->info.account : g_os_memory_account;
-    size_t old_size = header != NULL ? header->info.size : 0U;
-    OsMemoryHeader* moved = NULL;
-
-    if (size == 0U)
-    {
-        if (account != NULL)
-        {
-            account->bytes -= old_size;
-        }
-        free(header);
-        return NULL;
-    }
-    moved = (OsMemoryHeader*)realloc(header, sizeof(OsMemoryHeader) + size);
-    if (moved == NULL)
-    {
-        return NULL;
-    }
-    moved->info.size = size;
-    moved->info.account = account;
-    if (account != NULL)
-    {
-        account->bytes = account->bytes - old_size + size;
-        if (account->bytes > account->peak)
-        {
-            account->peak = account->bytes;
-        }
-    }
-    return moved + 1;
-}
-
-/*
- * Predecoded records are a cache every task shares and none owns
- * (wm_set_code_allocator): charged to none. With the interpreter's heap in
- * use (wm_heap_use before os_init, vm decision 20) they come from its top,
- * apart from what stays, so the code area's compaction frees one piece.
- */
-static void* os_vm_code_allocate(void* pointer, size_t size)
-{
-    OsMemoryAccount* account = g_os_memory_account;
-    void* result;
-
-    if (wm_heap_current() != NULL)
-    {
-        return wm_heap_code_allocator(pointer, size);
-    }
-
-    g_os_memory_account = NULL;
-    result = os_vm_allocate(pointer, size);
-    g_os_memory_account = account;
-    return result;
-}
-#endif
 
 static OsHostFunctionNode* g_os_host_functions;
 
@@ -108,17 +47,8 @@ WmResult os_host_function(const char* signature, OsHostImportFunction function, 
     {
         return "out of memory";
     }
-    {
-#if OS_HAS_MEMORY_ACCOUNTING
-        /* Shared by every task: charged to none. */
-        OsMemoryAccount* account = g_os_memory_account;
-        g_os_memory_account = NULL;
-#endif
-        node->func = wm_host_function_new(params, param_count, results, result_count, function, NULL);
-#if OS_HAS_MEMORY_ACCOUNTING
-        g_os_memory_account = account;
-#endif
-    }
+    /* Shared by every task: the engine's, charged to no task's store. */
+    node->func = wm_host_function_new(params, param_count, results, result_count, function, NULL);
     if (node->func == NULL)
     {
         free(node);
@@ -219,10 +149,6 @@ OsStatus os_init(void)
     g_os.next_wait_sequence = 1U;
 #if OS_HAS_PROCESSES
     g_os.spawned_task_count = 0U;
-#endif
-#if OS_HAS_MEMORY_ACCOUNTING
-    wm_set_allocator(os_vm_allocate);
-    wm_set_code_allocator(os_vm_code_allocate);
 #endif
     g_os.initialized = 1U;
     os_clear_last_error();
@@ -471,6 +397,25 @@ OsStatus os_read_app_metadata(const uint8_t* bytes, uint32_t size, OsAppMetadata
 }
 
 
+OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes)
+{
+    if (task == NULL)
+    {
+        return OS_STATUS_INVALID_ARGUMENT;
+    }
+    if (!os_task_is_in_list(task))
+    {
+        return OS_STATUS_TASK_NOT_FOUND;
+    }
+    /* The store lives as long as the task, through swaps: the limit holds in it. */
+    if (task->store == NULL)
+    {
+        return OS_STATUS_BUSY;
+    }
+    wm_store_limit(task->store, bytes);
+    return OS_STATUS_OK;
+}
+
 OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage)
 {
     if (task == NULL || out_usage == NULL)
@@ -498,8 +443,12 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
     }
     out_usage->stack_peak_bytes = os_task_stack_peak(task);
 #if OS_HAS_MEMORY_ACCOUNTING
-    out_usage->interpreter_bytes = (uint32_t)task->memory_account.bytes;
-    out_usage->interpreter_peak_bytes = (uint32_t)task->memory_account.peak;
+    /* The task's store (decision 18): what is shared is charged to none. */
+    if (task->store != NULL)
+    {
+        out_usage->interpreter_bytes = (uint32_t)wm_store_bytes(task->store);
+        out_usage->interpreter_peak_bytes = (uint32_t)wm_store_peak_bytes(task->store);
+    }
 #endif
 #if OS_HAS_PROCESSES
     /* The kernel's copy of the program: shared with its other processes, reported for each. */
@@ -515,11 +464,12 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
     }
 #endif
     out_usage->swap_bytes = task->swapped ? task->swap_image.bytes : 0U;
-    if (task->swapped_memory != NULL)
+    if (os_task_kept_memory(task) != NULL)
     {
-        (void)wm_memory_data(task->swapped_memory, &out_usage->linear_memory_bytes);
-        out_usage->resident_memory_bytes = wm_memory_resident(task->swapped_memory);
-        out_usage->stored_memory_bytes = wm_memory_stored(task->swapped_memory);
+        WmMemory* kept = os_task_kept_memory(task);
+        (void)wm_memory_data(kept, &out_usage->linear_memory_bytes);
+        out_usage->resident_memory_bytes = wm_memory_resident(kept);
+        out_usage->stored_memory_bytes = wm_memory_stored(kept);
     }
     out_usage->kernel_bytes = (uint32_t)sizeof(struct OsTask);
     out_usage->total_bytes = out_usage->image_bytes + out_usage->kernel_bytes +
@@ -799,21 +749,12 @@ static const WmWasiHost g_os_wasi_host =
     NULL, os_wasi_now_ns, 0U, os_wasi_sleep_ms, os_wasi_yield, os_wasi_write, os_wasi_args, NULL, os_wasi_exit
 };
 
-/* The interpreter's WASI call, made outside any task's memory account (shared by every task). */
+/* The interpreter's WASI functions: the engine's, shared by every task, charged to none. */
 static WmResult os_wasi_resolve(const WmModule* program, const char* module, uint32_t module_length,
                                 const char* name, uint32_t name_length, int absent, WmFunc** out)
 {
-    WmResult result = NULL;
-#if OS_HAS_MEMORY_ACCOUNTING
-    OsMemoryAccount* account = g_os_memory_account;
-    g_os_memory_account = NULL;
-#endif
-    result = absent ? wm_wasi_resolve_absent(program, module, module_length, name, out)
-                    : wm_wasi_resolve(&g_os_wasi_host, module, module_length, name, name_length, out);
-#if OS_HAS_MEMORY_ACCOUNTING
-    g_os_memory_account = account;
-#endif
-    return result;
+    return absent ? wm_wasi_resolve_absent(program, module, module_length, name, out)
+                  : wm_wasi_resolve(&g_os_wasi_host, module, module_length, name, name_length, out);
 }
 #endif
 
@@ -902,22 +843,41 @@ static OsStatus os_find_entry_function(OsTaskHandle task, const char* entry_func
 
 /*
  * An instantiation that failed once its imports were linked leaves the
- * instance (wm.h): its functions might be in tables it imported. Programs
- * import only functions (os_resolve_import), so none are, and it goes now;
- * a memory kept apart through a swap goes back to the task first.
+ * instance in the store (wm.h): its functions might be in tables it
+ * imported. Programs import only functions (os_resolve_import), so none
+ * are, and it goes now; a memory it was made on stays the store's.
  */
-static void os_drop_failed_instance(OsTaskHandle task, WmMemory* kept)
+static void os_drop_failed_instance(OsTaskHandle task)
 {
-    if (task->wasm_instance == NULL)
-    {
-        return;
-    }
-    if (kept != NULL && wm_instance_memory(task->wasm_instance) == kept)
-    {
-        task->swapped_memory = wm_instance_detach_memory(task->wasm_instance);
-    }
     wm_instance_free(task->wasm_instance);
     task->wasm_instance = NULL;
+}
+
+/* The task's instance in its store: on the memory the store kept (back from swap), or new. */
+static WmResult os_task_instantiate(OsTaskHandle task, WmMemory* kept, OsImportLink* link)
+{
+    return kept != NULL
+        ? wm_instance_new_with_memory(&task->wasm_instance, task->store, task->wasm_module, kept, os_resolve_import, link)
+        : wm_instance_new(&task->wasm_instance, task->store, task->wasm_module, NULL, os_resolve_import, link);
+}
+
+/* The program's module again, for a second try: parsed anew if its last instance took it. */
+static WmResult os_task_retake_module(OsTaskHandle task)
+{
+#if OS_HAS_PROCESSES
+    if (task->module_shared)
+    {
+        return os_program_module_take(task->program, &task->wasm_module);
+    }
+#else
+    (void)task;
+#endif
+    return NULL;
+}
+
+WmMemory* os_task_kept_memory(OsTaskHandle task)
+{
+    return task->store != NULL && task->wasm_instance == NULL ? wm_store_memory(task->store, 0U) : NULL;
 }
 
 /*
@@ -953,7 +913,8 @@ static WmResult os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes
     }
 #endif
     {
-        WmResult result = wm_module_load(&task->wasm_module, wasm_bytes, wasm_size);
+        /* The task's own: in its store, charged to it. */
+        WmResult result = wm_module_load_in(&task->wasm_module, task->store, wasm_bytes, wasm_size);
 #if OS_HAS_CODE_STORES
         if (result == NULL)
         {
@@ -964,20 +925,6 @@ static WmResult os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes
     }
 }
 
-static void os_task_free_module(OsTaskHandle task)
-{
-#if OS_HAS_PROCESSES
-    if (task->module_shared)
-    {
-        os_program_module_give(task->program);
-        task->module_shared = 0U;
-        task->wasm_module = NULL;
-        return;
-    }
-#endif
-    wm_module_free(task->wasm_module);
-    task->wasm_module = NULL;
-}
 
 OsStatus os_task_create_wasm(
     OsTaskHandle task,
@@ -993,12 +940,20 @@ OsStatus os_task_create_wasm(
     uint8_t* stack = NULL;
     uint32_t stack_bytes = 0U;
 
+    /* Everything the task makes in the interpreter is its store's (decision 18), as long as the task lives. */
+    if (task->store == NULL && (task->store = wm_store_new(task)) == NULL)
+    {
+        return OS_STATUS_OUT_OF_MEMORY;
+    }
+    /* Back from swap: the store kept the memory, and the program goes on from its state. */
+    kept = task->swapped ? os_task_kept_memory(task) : NULL;
+
     /* Frames: one per 64 bytes of stack, enough for calls that keep a few values each. */
-    task->wasm_runtime = wm_runtime_new(stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
+    task->wasm_runtime = wm_runtime_new_in(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
     if (task->wasm_runtime == NULL && wm_code_cache_bytes() != 0U)
     {
         wm_code_cache_trim(0U);
-        task->wasm_runtime = wm_runtime_new(stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
+        task->wasm_runtime = wm_runtime_new_in(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
     }
     if (task->wasm_runtime == NULL)
     {
@@ -1022,17 +977,18 @@ OsStatus os_task_create_wasm(
     }
 
     /*
-     * A loader's program (decision 16): the first that takes it builds and starts it; the kernel's own path
-     * otherwise. Back from swap (decision 17) it builds on the memory kept apart and nothing starts again.
+     * A loader's program (decision 16): the first that takes it builds it in the task's store and starts it;
+     * the kernel's own path otherwise. Back from swap (decision 17) it builds on the memory the store kept
+     * and nothing starts again.
      */
     for (uint32_t i = 0; i < g_os.loader_count; ++i)
     {
         const OsLoader* loader = g_os.loaders[i];
-        WmMemory* kept_memory = task->swapped_memory;
+        WmMemory* kept_memory = kept;
         void* process = NULL;
         WmInstance* instance = NULL;
-        result = loader->build(loader->context, task->wasm_module, kept_memory, os_loader_host_import, NULL, &process,
-                               &instance);
+        result = loader->build(loader->context, task->store, task->wasm_module, kept_memory, os_loader_host_import,
+                               NULL, &process, &instance);
         if (result == os_not_mine)
         {
             continue;
@@ -1041,11 +997,6 @@ OsStatus os_task_create_wasm(
         task->loader = loader;
         task->loader_process = process;
         task->wasm_instance = instance;
-        /* Taken: the program's instance holds it now (a failed swap-in keeps it apart again). */
-        if (kept_memory != NULL && instance != NULL && wm_instance_memory(instance) == kept_memory)
-        {
-            task->swapped_memory = NULL;
-        }
         if (result == NULL && instance == NULL)
         {
             result = "unlinkable: the loader made no instance";
@@ -1068,44 +1019,24 @@ OsStatus os_task_create_wasm(
 
     memset(&link, 0, sizeof(link));
     link.program = task->wasm_module;
-    /* Back from swap: the instance takes the memory kept apart, and the program goes on from its state. */
-    kept = task->swapped_memory;
-    if (kept != NULL)
+    result = os_task_instantiate(task, kept, &link);
+    if (result != NULL)
     {
-        result = wm_instantiate_with_memory(&task->wasm_instance, task->wasm_module, kept, os_resolve_import, &link);
-        if (task->wasm_instance != NULL && wm_instance_memory(task->wasm_instance) == kept)
-        {
-            task->swapped_memory = NULL;
-        }
-        if (result != NULL)
-        {
-            os_drop_failed_instance(task, kept);
-        }
-        if (os_retry_without_code_cache(result))
-        {
-            result = wm_instantiate_with_memory(&task->wasm_instance, task->wasm_module, kept, os_resolve_import, &link);
-            if (task->wasm_instance != NULL && wm_instance_memory(task->wasm_instance) == kept)
-            {
-                task->swapped_memory = NULL;
-            }
-        }
+        os_drop_failed_instance(task);
     }
-    else
+    if (os_retry_without_code_cache(result))
     {
-        result = wm_instantiate(&task->wasm_instance, task->wasm_module, NULL, os_resolve_import, &link);
-        if (result != NULL)
+        /* The program's module goes with its last instance: the dropped one may have been it. */
+        if ((result = os_task_retake_module(task)) == NULL)
         {
-            os_drop_failed_instance(task, NULL);
-        }
-        if (os_retry_without_code_cache(result))
-        {
-            result = wm_instantiate(&task->wasm_instance, task->wasm_module, NULL, os_resolve_import, &link);
+            link.program = task->wasm_module;
+            result = os_task_instantiate(task, kept, &link);
         }
     }
     if (result != NULL)
     {
         OsStatus status = os_wasm_result_to_status(result);
-        os_drop_failed_instance(task, kept);
+        os_drop_failed_instance(task);
         os_set_last_error(task, "load_module", result, status);
         return status;
     }
@@ -1362,11 +1293,11 @@ static OsStatus os_task_memory(OsTaskHandle task, WmMemory** out_memory)
         return OS_STATUS_TASK_NOT_FOUND;
     }
 
-    /* A swapped-out task keeps its memory, paged: reaching it brings its frames back. */
+    /* A swapped-out task keeps its memory, paged, in its store: reaching it brings its frames back. */
     if (task->swapped)
     {
-        *out_memory = task->swapped_memory;
-        return task->swapped_memory != NULL ? OS_STATUS_OK : OS_STATUS_BUSY;
+        *out_memory = os_task_kept_memory(task);
+        return *out_memory != NULL ? OS_STATUS_OK : OS_STATUS_BUSY;
     }
 
     if (task->wasm_runtime == NULL)
@@ -1422,7 +1353,8 @@ OsStatus os_task_get_memory_address(
     return OS_STATUS_OK;
 }
 
-void os_task_cleanup_wasm(OsTaskHandle task)
+/* What the task made in the interpreter goes; its memory too, unless keep_memory (swap). */
+static void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
 {
     if (task == NULL)
     {
@@ -1440,19 +1372,38 @@ void os_task_cleanup_wasm(OsTaskHandle task)
         task->loader_process = NULL;
         task->wasm_instance = NULL;
     }
-    wm_instance_free(task->wasm_instance);
-    task->wasm_instance = NULL;
-    os_task_free_module(task);
     if (task->wasm_runtime != NULL)
     {
         (void)os_task_stack_peak(task);
-        wm_runtime_free(task->wasm_runtime);
-        task->wasm_runtime = NULL;
     }
+    /*
+     * The store frees the rest in its order (decision 18): the instances (a loader's too), the runtime and the
+     * module the task parsed for itself; then its memories unless they are kept. A program's module is the
+     * program's, freed after its last instance.
+     */
+    if (task->store != NULL)
+    {
+        WmMemory* memory = NULL;
+        wm_store_release(task->store);
+        while (!keep_memory && (memory = wm_store_memory(task->store, 0U)) != NULL)
+        {
+            wm_memory_free(memory);
+        }
+    }
+    task->wasm_instance = NULL;
+    task->wasm_runtime = NULL;
+    task->wasm_module = NULL;
+#if OS_HAS_PROCESSES
+    task->module_shared = 0U;
+#endif
     task->wasm_stack_base = NULL;
     free(task->wasm_results);
     task->wasm_results = NULL;
 }
+
+void os_task_cleanup_wasm(OsTaskHandle task) { os_task_drop_wasm(task, 0U); }
+
+void os_task_release_wasm(OsTaskHandle task) { os_task_drop_wasm(task, 1U); }
 
 /* Reject a program whose function imports are not all answered, before any of its code runs. */
 static OsStatus os_check_module_imports(OsTaskHandle task, const OsImportLink* link)

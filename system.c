@@ -1255,7 +1255,6 @@ static const char* os_system_restore_engine(OsSystemStream* stream, OsTaskHandle
     }
     if (!lost)
     {
-        OS_HEAP_ENTER(task);
         status = os_task_create_wasm(task, task->wasm_bytes, task->wasm_size, task->entry_function_name,
                                      task->stack_size);
         if (status == OS_STATUS_OK && started)
@@ -1263,7 +1262,6 @@ static const char* os_system_restore_engine(OsSystemStream* stream, OsTaskHandle
             result = wm_snapshot_read(task->wasm_runtime, task->wasm_instance, os_system_engine_read, stream);
             status = result == os_system_stream_failed ? stream->status : os_wasm_snapshot_result_to_status(result);
         }
-        OS_HEAP_LEAVE();
     }
     if (started)
     {

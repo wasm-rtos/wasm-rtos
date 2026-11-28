@@ -212,17 +212,13 @@ static OsStatus os_task_initialize(
         return status;
     }
 
-    {
-        OS_HEAP_ENTER(task);
-        status = os_task_create_wasm(
-            task,
-            wasm_bytes,
-            wasm_size,
-            entry_function_name,
-            task->stack_size
-        );
-        OS_HEAP_LEAVE();
-    }
+    status = os_task_create_wasm(
+        task,
+        wasm_bytes,
+        wasm_size,
+        entry_function_name,
+        task->stack_size
+    );
 
     if (status != OS_STATUS_OK)
     {
@@ -753,6 +749,9 @@ void os_task_free(OsTaskHandle task)
 
     os_task_cleanup_wasm(task);
     os_swap_discard(task);
+    /* Nothing of the task is left in it now. */
+    wm_store_free(task->store);
+    task->store = NULL;
     os_swap_forget_deliveries(task);
     os_abi_release_task(task);
     os_clear_task_wait(task);

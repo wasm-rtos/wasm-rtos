@@ -338,29 +338,31 @@ WmResult os_host_wait_end(void);
  *   build  the program's instances, running none of their code: NULL, or
  *          os_not_mine for a module that is not this loader's (the next is
  *          asked), or an error. host resolves the kernel's functions
- *          (host_context is its context). memory is NULL, or, back from
- *          swap, the program's memory kept apart with its bytes: build on
- *          it (wm_instantiate_with_memory) and write nothing into it.
+ *          (host_context is its context). Everything is made in store,
+ *          the task's (decision 18): instances, memory, table, globals.
+ *          memory is NULL, or, back from swap, the program's memory the
+ *          store kept with its bytes: build on it
+ *          (wm_instance_new_with_memory) and write nothing into it.
  *          process is the loader's own, given back to start and free.
  *   start  what build left to run: start functions, relocations,
  *          constructors. Called once, as the kernel starts any program;
  *          not back from swap, where the state already holds it.
- *   free   everything build made, the instance included.
+ *   free   the loader's own records; what build made in the store goes
+ *          with the store (or, swapping out, all of it but the memory).
  *
  * A loader that builds the same instances from the same module, and keeps
  * its state in WebAssembly's objects, has its tasks saved and read back as
  * any (os_task_save_snapshot, os_system_save): the instance's snapshot
  * holds every instance linked to it (wasm-rtos-vm decision 23), and swaps
- * out as any (decision 17) when its program's instance owns its memory; a
- * program that imports a memory the loader made answers
- * OS_STATUS_UNSUPPORTED to os_task_swap_out.
+ * out as any (decision 17): the memory stays in the task's store, whichever
+ * instance made it (decision 18).
  */
 extern const char os_not_mine[];
 
 typedef struct OsLoader
 {
-    WmResult (*build)(void* context, WmModule* program, WmMemory* memory, WmResolver host, void* host_context,
-                      void** out_process, WmInstance** out_instance);
+    WmResult (*build)(void* context, WmStore* store, WmModule* program, WmMemory* memory, WmResolver host,
+                      void* host_context, void** out_process, WmInstance** out_instance);
     WmResult (*start)(void* process, WmRuntime* runtime);
     void (*free)(void* process);
     void* context;
@@ -805,9 +807,11 @@ OsStatus os_task_get_return_values(
 /*
  * RAM a task uses, in bytes. stack, linear memory and code are measured
  * exactly in every build. interpreter_bytes is everything the interpreter
- * allocated for the task (stack, memory, module tables, names, types and
- * the like) and needs OS_HAS_MEMORY_ACCOUNTING=1; otherwise it is 0 and
- * total_bytes leaves that metadata out. Predecoded code is a cache every
+ * allocated for the task, its store's (decision 18: stack, memory, the
+ * module it parsed for itself, tables, names, types and the like), and
+ * needs OS_HAS_MEMORY_ACCOUNTING=1; otherwise it is 0 and total_bytes
+ * leaves that metadata out. A program's module shared by its processes,
+ * host functions and WASI's are the engine's, in no task's. Predecoded code is a cache every
  * task shares: made at a function's first call, dropped when memory is
  * short; code_bytes is the part of it the task's module holds now, counted
  * in no task's interpreter_bytes.
@@ -830,6 +834,15 @@ typedef struct OsTaskMemoryUsage
 } OsTaskMemoryUsage;
 
 OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage);
+/*
+ * At most bytes of interpreter memory for the task (its store, decision
+ * 18); 0, the default, is none. Over it the task's allocation fails as if
+ * the heap were full: memory.grow gives -1, a swap-in or restart that needs
+ * more is refused, and the task fails alone; the others go on. It holds
+ * from now on, also for what the task already has (none of it is freed).
+ * Needs a build that counts a store's bytes (not AVR).
+ */
+OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes);
 
 /*
  * Copy to or from a task's linear memory at a wasm address. The whole range

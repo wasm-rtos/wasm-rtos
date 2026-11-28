@@ -106,26 +106,6 @@ typedef struct OsLastError
     uint8_t has_task_name;
     char detail[OS_ERROR_DETAIL_MAX];
 } OsLastError;
-#if OS_HAS_MEMORY_ACCOUNTING
-/* Interpreter memory charged to a task: what it holds now and the most it has held. */
-typedef struct OsMemoryAccount
-{
-    size_t bytes;
-    size_t peak;
-} OsMemoryAccount;
-
-/* Ahead of every interpreter allocation: its size and account, padded to keep the block aligned. */
-typedef union OsMemoryHeader
-{
-    struct
-    {
-        size_t size;
-        OsMemoryAccount* account;
-    } info;
-    long double align;
-    void* pointer;
-} OsMemoryHeader;
-#endif
 
 /*
  * Host functions made for import tables, shared by every task and kept
@@ -371,9 +351,8 @@ struct OsTask
     /* Swapped out: the interpreter state is in swap storage, not RAM. */
     uint8_t swapped;
     /* 0 when it was swapped out before it started: it starts afresh. */
-    /* Swapped out: its state in the page store, its memory kept apart (paged out). */
+    /* Swapped out: its state in the page store; its memory stays in its store (paged out). */
     OsPageImage swap_image;
-    WmMemory* swapped_memory;
     /* What a wait delivered while swapped out, applied when it comes back. */
     uint8_t swap_return_pending;
     uint32_t swap_return_offset;
@@ -382,25 +361,19 @@ struct OsTask
     /* The loader that built it (decision 16) and what it made, or NULL for the kernel's own. */
     const OsLoader* loader;
     void* loader_process;
-#if OS_HAS_MEMORY_ACCOUNTING
-    /* Interpreter memory allocated while working on this task. */
-    OsMemoryAccount memory_account;
-#endif
+    /*
+     * What the task has in the interpreter (decision 18): its runtime,
+     * instances, memory, the module it parsed for itself, held to its memory
+     * limit; made with the task's first instance, freed with the task.
+     */
+    WmStore* store;
 
     struct OsTask* previous;
     struct OsTask* next;
 };
 struct OsImportLink;
-#if OS_HAS_MEMORY_ACCOUNTING
-/* Charge interpreter allocations to task until the previous account is restored. */
-#define OS_HEAP_ENTER(task) \
-    OsMemoryAccount* os_previous_memory_account = g_os_memory_account; \
-    g_os_memory_account = &(task)->memory_account
-#define OS_HEAP_LEAVE() (g_os_memory_account = os_previous_memory_account)
-#else
-#define OS_HEAP_ENTER(task) (void)(task)
-#define OS_HEAP_LEAVE() ((void)0)
-#endif
+/* The memory a task's store keeps while it has no instance (swapped out), or NULL. */
+WmMemory* os_task_kept_memory(OsTaskHandle task);
 
 /* Settings a program declares about itself in its wasm-rtos.app section. */
 typedef struct OsAppMetadata
@@ -459,9 +432,9 @@ struct OsProgram
 #if OS_HAS_FS
     OsFsImage file;
 #endif
-    /* Processes holding the program, and those of them with an instance. */
+    /* Processes holding the program. */
     uint32_t references;
-    uint32_t module_users;
+    /* Parsed while one of them has an instance: the engine says when the last goes (decision 18). */
     WmModule* module;
 #if OS_HAS_CODE_STORES
     OsCodeImage code;
@@ -497,9 +470,8 @@ OsStatus os_program_adopt(uint8_t* owned_bytes, uint32_t size, OsProgram** out_p
 OsStatus os_program_from_path(const char* path, OsProgram** out_program);
 #endif
 void os_program_release(OsProgram* program);
-/* The program's module for an instance: parsed on first use; give it back when the instance goes. */
+/* The program's module for an instance: parsed when no process has one; freed after the last instance of it. */
 WmResult os_program_module_take(OsProgram* program, WmModule** out_module);
-void os_program_module_give(OsProgram* program);
 #endif
 
 /*
@@ -541,9 +513,6 @@ typedef struct OsObjectFields
         return 0U;                                                                  \
     } while (0)
 
-#if OS_HAS_MEMORY_ACCOUNTING
-extern OsMemoryAccount* g_os_memory_account;
-#endif
 extern const char os_exit_trap[];
 extern OsState g_os;
 
@@ -582,6 +551,8 @@ OsStatus os_task_get_memory_address(
     uint32_t* out_wasm_address
 );
 void os_task_cleanup_wasm(OsTaskHandle task);
+/* As os_task_cleanup_wasm, the memory kept in the task's store (swapped out, or a swap-in that failed). */
+void os_task_release_wasm(OsTaskHandle task);
 OsStatus os_wasm_snapshot_result_to_status(WmResult result);
 void os_preempt_for_higher_priority_ready_task(void);
 OsStatus os_begin_task_wait(

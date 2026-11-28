@@ -47,7 +47,6 @@ static OsStatus os_program_add(OsProgram* fields, OsProgram** out_program)
     }
     *program = *fields;
     program->references = 1U;
-    program->module_users = 0U;
     program->module = NULL;
     program->next = g_programs;
     g_programs = program;
@@ -159,34 +158,34 @@ void os_program_release(OsProgram* program)
     free(program);
 }
 
+/* The last instance of the program's module went (all its processes swapped out or ended): it goes. */
+static void os_program_module_unused(void* context, WmModule* module)
+{
+    OsProgram* program = (OsProgram*)context;
+    wm_module_free(module);
+    program->module = NULL;
+}
+
 WmResult os_program_module_take(OsProgram* program, WmModule** out_module)
 {
     WmResult result = NULL;
 
     if (program->module == NULL)
     {
+        /* The engine's, shared by the stores of its processes and charged to none of them. */
         result = wm_module_load(&program->module, program->bytes, program->size);
         if (result != NULL)
         {
             program->module = NULL;
             return result;
         }
+        wm_module_on_unused(program->module, os_program_module_unused, program);
 #if OS_HAS_CODE_STORES
         os_code_module_loaded(program->module, program->bytes, program->size, &program->code);
 #endif
     }
-    ++program->module_users;
     *out_module = program->module;
     return NULL;
-}
-
-void os_program_module_give(OsProgram* program)
-{
-    if (program->module_users > 0U && --program->module_users == 0U)
-    {
-        wm_module_free(program->module);
-        program->module = NULL;
-    }
 }
 
 #if OS_HAS_CODE_STORES
