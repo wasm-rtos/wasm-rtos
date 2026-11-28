@@ -1561,7 +1561,7 @@ whose host is the task.
 | 4 | Memory usage from the store; the accounting header and globals out; `os_task_set_memory_limit` | `os.c`, `os.h` | done |
 | 5 | Swap and deep sleep through `wm_store_release`; a loader's memory swaps out | `snapshot.c`, `system.c` | done |
 | 6 | Tests: two processes of a program, the first deleted (the hole); a task over its limit ends alone; swap of a program importing a loader's memory; memory usage of shared and own; the suite with every memory paged | wasm-rtos-tests, wasm-rtos-dylink | done |
-| 7 | Boards: ESP32, Black Pill, the Uno's mini OS | board tests | |
+| 7 | Boards: ESP32, Black Pill, the Uno's mini OS | board tests | ESP32 done |
 
 ### Built
 
@@ -1602,3 +1602,13 @@ whose host is the task.
 - `instance_fail` and `code_store` fail under AddressSanitizer before
   this change as after (they measure the heap and time); plain, they
   pass.
+- ESP32 (esp32dev), the kernel's board checks before and after, on the
+  same board: 24 of 24 both, nothing leaked. A task takes about 340 bytes
+  more of heap (the header before each allocation, the store): 17
+  programs at once where 18 fitted. 500 round trips through queues 88 ms
+  before, 113 after, every run the same; with `WM_STORE_BYTES=0` 95 ms
+  and 18 programs. No allocation is made per message (about 8000 in the
+  whole run of the checks, before and after alike on a computer), so the
+  time is where the code lies in the 32 KiB flash cache, which moved the
+  same exchange from 45 to 89 ms before when the interpreter's loop grew;
+  CoreMark 21.40 before, 21.94 after.
