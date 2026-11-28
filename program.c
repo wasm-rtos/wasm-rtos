@@ -173,7 +173,7 @@ WmResult os_program_module_take(OsProgram* program, WmModule** out_module)
     if (program->module == NULL)
     {
         /* The engine's, shared by the stores of its processes and charged to none of them. */
-        result = wm_module_load(&program->module, program->bytes, program->size);
+        result = wm_module_load(&program->module, NULL, program->bytes, program->size);
         if (result != NULL)
         {
             program->module = NULL;

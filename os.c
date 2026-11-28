@@ -928,7 +928,7 @@ static WmResult os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes
 #endif
     {
         /* The task's own: in its store, charged to it. */
-        WmResult result = wm_module_load_in(&task->wasm_module, task->store, wasm_bytes, wasm_size);
+        WmResult result = wm_module_load(&task->wasm_module, task->store, wasm_bytes, wasm_size);
 #if OS_HAS_CODE_STORES
         if (result == NULL)
         {
@@ -963,11 +963,11 @@ OsStatus os_task_create_wasm(
     kept = task->swapped ? os_task_kept_memory(task) : NULL;
 
     /* Frames: one per 64 bytes of stack, enough for calls that keep a few values each. */
-    task->wasm_runtime = wm_runtime_new_in(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
+    task->wasm_runtime = wm_runtime_new(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
     if (task->wasm_runtime == NULL && wm_code_cache_bytes() != 0U)
     {
         wm_code_cache_trim(0U);
-        task->wasm_runtime = wm_runtime_new_in(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
+        task->wasm_runtime = wm_runtime_new(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
     }
     if (task->wasm_runtime == NULL)
     {
