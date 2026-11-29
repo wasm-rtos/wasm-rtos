@@ -138,132 +138,467 @@ interface no driver offers still loads, and those calls return
 `-WR_EUNSUPPORTED`. The limits of each device and drivers of your own are in
 its README and `hw/docs/porting.md`.
 
-## API
+## Programs
 
-`os.h` documents every call and its status codes. The core of it:
+Every call a program can make, by topic. Programs include
+[`include/wasm-rtos.h`](include/wasm-rtos.h) (C and C++); programs that
+use them, built and run in CI, are in
+[wasm-rtos-examples](https://github.com/wasm-rtos/wasm-rtos-examples). ABI
+1.x is frozen at 1.8: a program built for any 1.x runs on every 1.x
+kernel, older or newer. The rules behind the calls, for other languages
+and for checking a kernel, are [docs/abi.md](docs/abi.md).
 
-### Start and run
+[Build and run](#build-and-run) ·
+[rules](#rules-every-call-follows) ·
+[time, sleeping, output, files](#time-sleeping-output-files) ·
+[waiting for several things](#waiting-for-several-things) ·
+[timers](#timers) ·
+[mutexes, semaphores, event groups, queues](#mutexes-semaphores-event-groups-queues) ·
+[processes](#processes) ·
+[pins](#pins) · [displays](#displays) · [input](#input) · [I2C](#i2c) ·
+[SPI](#spi) · [analog inputs](#analog-inputs) · [PWM](#pwm) ·
+[serial ports](#serial-ports) · [pulse trains](#pulse-trains) ·
+[1-Wire](#1-wire) · [counters](#counters) · [analog outputs](#analog-outputs) ·
+[metadata](#program-metadata) · [deep sleep](#when-the-device-sleeps) ·
+[errors](#errors)
 
-```c
-OsStatus os_init(void);
-void os_shutdown(void);
-OsStatus os_output_port_set(const OsOutputPort* port);
-OsStatus os_clock_port_set(const OsClockPort* port);
-void os_clock_port_clear(void);
-OsStatus os_clock_poll(void);
-OsStatus os_clock_wakeup(void);
-uint8_t os_clock_is_tickless(void);
-void os_tick(uint32_t milliseconds);
-uint32_t os_get_tick_ms(void);
-uint32_t os_get_next_wakeup_ms(void);
-OsStatus os_schedule(void);
-uint32_t os_get_task_count(void);
-uint32_t os_get_ready_task_count(void);
-uint32_t os_get_waiting_task_count(void);
-uint32_t os_get_timer_count(void);
+### Build and run
+
+Any compiler that makes WebAssembly works. With clang and a WASI C library
+([wasi-sdk](https://github.com/WebAssembly/wasi-sdk)):
+
+```sh
+clang --target=wasm32-wasip1 -O2 -I wasm-rtos/include blink.c -o blink.wasm
 ```
 
-### Tasks and processes
+`main` is the program; its return value is the exit code. A program built
+without a C library (`--target=wasm32 -nostdlib`) exports `app_main`
+instead. The board decides how programs get there: built into the
+firmware, from flash, from an SD card, or started by another program
+([processes](#processes)).
 
-```c
-OsStatus os_task_create(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size, const char* entry_function_name, const char* task_name, uint32_t stack_size, uint32_t priority);
-OsStatus os_task_create_with_args(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size, const char* entry_function_name, OsValue* entry_args, uint32_t entry_arg_count, const char* task_name, uint32_t stack_size, uint32_t priority);
-OsStatus os_task_delete(OsTaskHandle task);
-OsStatus os_task_spawn(OsTaskHandle* out_task, const uint8_t* wasm_bytes, uint32_t wasm_size, const char* const* argv, uint32_t argc, uint32_t priority, uint32_t stack_size);
-uint32_t os_task_get_parent_id(OsTaskHandle task);
-OsStatus os_task_spawn_path(OsTaskHandle* out_task, const char* path, const char* const* argv, uint32_t argc, uint32_t priority, uint32_t stack_size);
-OsStatus os_task_delay_ms(uint32_t delay_ms);
-OsStatus os_task_abort_wait(OsTaskHandle task);
-OsStatus os_task_yield(void);
-void os_request_preempt(void);
-OsStatus os_task_suspend(OsTaskHandle task);
-OsStatus os_task_resume(OsTaskHandle task);
-OsStatus os_task_set_priority(OsTaskHandle task, uint32_t priority);
-uint32_t os_task_get_priority(OsTaskHandle task);
-uint32_t os_task_get_base_priority(OsTaskHandle task);
-uint32_t os_task_get_id(OsTaskHandle task);
-OsTaskHandle os_task_find_by_id(uint32_t task_id);
-uint32_t os_task_get_id_list(uint32_t* out_task_ids, uint32_t max_task_ids);
-const char* os_task_get_app_name(OsTaskHandle task);
-OsTaskState os_task_get_state(OsTaskHandle task);
-OsTaskExitReason os_task_get_exit_reason(OsTaskHandle task);
-uint32_t os_task_get_exit_code(OsTaskHandle task);
-OsStatus os_task_get_return_value(OsTaskHandle task, OsValue* out_value);
-uint32_t os_task_get_return_value_count(OsTaskHandle task);
-OsStatus os_task_get_return_values(OsTaskHandle task, OsValue* out_values, uint32_t max_values, uint32_t* out_value_count);
-OsStatus os_task_read_memory(OsTaskHandle task, uint32_t wasm_address, uint8_t* out_buffer, uint32_t byte_count);
-OsStatus os_task_write_memory(OsTaskHandle task, uint32_t wasm_address, const uint8_t* buffer, uint32_t byte_count);
-const char* os_task_get_name(OsTaskHandle task);
-OsTaskHandle os_task_get_current(void);
-OsStatus os_task_get_last_wait_status(OsTaskHandle task);
-```
+### Rules every call follows
 
-### Queues
+- **Results.** Every `wr_` call returns an `int32_t`: zero or a value on
+  success, a negative error otherwise (`-WR_ETIMEOUT`, `-WR_EINUSE`...,
+  see [Errors](#errors)). A bad argument never crashes the program or the
+  kernel: it is an error.
+- **Handles.** What a program opens or creates is a handle, a small
+  positive number of its own. `wr_close(handle)` gives one back; every
+  handle closes when the program ends. A program holds up to 32 handles.
+- **Waiting.** A call that waits takes a timeout in milliseconds;
+  `WR_WAIT_FOREVER` waits as long as it takes and 0 does not wait. Only the
+  calling program waits: the others run meanwhile.
+- **Devices by name.** A program asks for `"led"`, `"i2c0"` or `"main"`,
+  as the board names its devices, never for a pin number, so it runs on
+  every board that has the device. A name the board does not have is
+  `-WR_ENOTFOUND`; a kind of device it has none of is `-WR_EUNSUPPORTED`.
+- **One owner.** A pin, a display, a serial port has one program at a time;
+  another one asking gets `-WR_EINUSE`. Closing gives it back.
+- **Strings** are a pointer and a length. Calls taking a name have a
+  `_cstr` (or `_open`) form for a NUL-terminated string:
+  `wr_gpio_open_cstr("led", flags)`.
+- **Newer calls on older kernels.** A program built with a newer 1.x header
+  loads everywhere; a call the kernel does not have returns
+  `-WR_EUNSUPPORTED`, so a program checks instead of failing to load.
 
-Mutexes, semaphores, event groups, notifications and timers are the
-programs' (through the ABI) and the kernel's own; the host passes data to
-programs through queues.
+### Time, sleeping, output, files
 
-```c
-OsStatus os_queue_create(OsQueueHandle* out_queue, uint32_t item_size, uint32_t item_count);
-void os_queue_delete(OsQueueHandle queue);
-OsStatus os_queue_send(OsQueueHandle queue, const void* item);
-OsStatus os_queue_receive(OsQueueHandle queue, void* out_item);
-OsStatus os_queue_receive_wait(OsQueueHandle queue, void* out_item, uint32_t timeout_ms);
-uint32_t os_queue_get_count(OsQueueHandle queue);
-OsStatus os_queue_set_name(OsQueueHandle queue, const char* name);
-```
+Example: [`hello.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/hello.c).
 
-### Snapshots, swapping and paging
+These are plain C (WASI): `printf`, `fopen`, `clock_gettime`, `usleep`,
+`sched_yield`, `getenv`, `argc`/`argv`, `exit`. Sleeping and yielding
+pause only the calling program. Without a C library the header has:
 
-```c
-OsStatus os_task_get_snapshot_size(OsTaskHandle task, uint32_t* out_size);
-OsStatus os_task_save_snapshot(OsTaskHandle task, uint8_t* buffer, uint32_t buffer_size, uint32_t* out_size);
-OsStatus os_task_load_snapshot(OsTaskHandle task, const uint8_t* buffer, uint32_t buffer_size);
-void os_page_read_done(uint32_t slot, OsStatus status);
-void os_page_write_done(uint32_t slot, OsStatus status);
-OsStatus os_page_store_set(const OsPageStore* store);
-OsStatus os_page_get_stats(OsPageStats* out_stats);
-OsStatus os_task_swap_out(OsTaskHandle task);
-OsStatus os_task_swap_in(OsTaskHandle task);
-uint8_t os_task_is_swapped(OsTaskHandle task);
-OsStatus os_system_save(OsSnapshotWrite write, void* context);
-OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, void* find_context,
-                           uint32_t slept_ms);
-uint32_t hw_gpio_wake_pins(HwGpioWake* out, uint32_t max);
-```
+| Call | |
+|---|---|
+| `uint64_t wr_time_ms(void)` | kernel time in milliseconds, counting on through deep sleep |
+| `void wr_sleep_ms(uint32_t ms)` | sleep; the others run meanwhile |
+| `void wr_yield(void)` | give the rest of the time slice to the others |
 
-### Measuring and errors
+- **Output** (`stdout`, `stderr`) goes wherever the board sends it: a
+  serial port, a log per program, the page in the browser.
+- **Files** are read-only: what the board mounts under `/` (an SD card at
+  `/sd`, programs in flash at `/apps`, as the board names them). Writing
+  returns `EROFS`.
+- **Arguments** are those the program was started with
+  ([`wr_spawn`](#processes)); there are no environment variables.
+- **Random numbers** (`getentropy`, `arc4random`) come from the board's
+  generator where it gives one; otherwise from one that is not for secrets.
+- Calls WASI has but the kernel does not answer (sockets) return `ENOSYS`.
 
-```c
-OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage);
-uint32_t os_task_get_run_count(OsTaskHandle task);
-uint64_t os_task_get_fuel_used(OsTaskHandle task);
-const char* os_get_last_error_phase(void);
-const char* os_get_last_error_result(void);
-const char* os_get_last_error_task_name(void);
-const char* os_task_get_error(OsTaskHandle task);
-OsStatus os_get_last_error_status(void);
-```
+### Waiting for several things
 
-### Host functions and loaders
+Example: [`wait.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/wait.c).
 
-```c
-OsStatus os_host_import_register(const char* module_name, const char* import_name, const char* signature, OsHostImportFunction function);
-void os_host_import_clear_all(void);
-OsStatus os_host_wait_begin(uint32_t* result_slot);
-OsStatus os_loader_add(const OsLoader* loader);   /* build, start, free: os.h, Loaders */
-```
+| Call | |
+|---|---|
+| `int32_t wr_wait_any(const int32_t* handles, uint32_t count, uint32_t timeout_ms)` | the index of the first handle that is ready |
 
-Devices are registered by the board through the ports of the device
-library (`hw_gpio_*`, `hw_display_*`, `hw_input_*`, `hw_i2c_*`, `hw_spi_*`,
-`hw_onewire_*`, `hw_adc_*`, `hw_dac_*`, `hw_pwm_*`, `hw_uart_*`,
-`hw_pulse_*`, `hw_counter_*`): see `hw/docs/porting.md`. The file system is
-in `fs.h`. WASI without files is the interpreter's (`vm/source/wm_wasi.h`):
-the kernel gives it kernel time, task sleeps and the output port.
+A handle is ready when: a queue holds an item, a semaphore can be taken, an
+event group has a bit set, a timer has expired since its last read, a child
+process has ended, a watched pin had an edge, an input device has events, a
+serial port has received bytes, a counter is outside its watch window.
+Waiting takes nothing: take the item, read the timer afterwards. Mutexes and
+other devices are `-WR_EBADH` here.
 
-`docs/api-1.0.txt` lists every public name of `os.h` at 1.0;
-`tools/check-api.py` checks in CI that names are only added.
+### Timers
+
+Example: [`timers.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/timers.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_timer_create(uint32_t period_ms, uint32_t flags)` | a stopped timer; `WR_TIMER_PERIODIC` repeats, else it fires once |
+| `int32_t wr_timer_start(int32_t timer)` | |
+| `int32_t wr_timer_stop(int32_t timer)` | |
+| `int32_t wr_timer_set_period(int32_t timer, uint32_t period_ms)` | |
+| `int32_t wr_timer_read(int32_t timer)` | how many times it expired since the last read, and resets that |
+
+A timer counts its expirations, so none is lost while the program is busy.
+Wait for it with `wr_wait_any`.
+
+### Mutexes, semaphores, event groups, queues
+
+Example: [`sensor.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/sensor.c) and [`logger.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/logger.c).
+
+Programs share these and nothing else. An object with a name is found by
+every program that opens the name (the first one creates it); a name of
+length 0 makes a private one. Opening a name with other parameters is
+`-WR_EMISMATCH`. An object goes when the last program holding it closes it.
+
+**Mutexes**: one program at a time in a section. The holder's priority is
+raised while a higher-priority program waits for it. Not recursive.
+
+| Call | |
+|---|---|
+| `int32_t wr_mutex_create(const char* name, uint32_t name_length)` | also `wr_mutex_open(name)` |
+| `int32_t wr_mutex_lock(int32_t mutex, uint32_t timeout_ms)` | `-WR_EBUSY` if this program holds it already |
+| `int32_t wr_mutex_unlock(int32_t mutex)` | `-WR_ENOTOWNER` if another program holds it |
+
+**Semaphores**: a count of up to `max_count`.
+
+| Call | |
+|---|---|
+| `int32_t wr_semaphore_create(const char* name, uint32_t name_length, uint32_t max_count, uint32_t initial_count)` | also `wr_semaphore_open(name, max, initial)` |
+| `int32_t wr_semaphore_take(int32_t semaphore, uint32_t timeout_ms)` | |
+| `int32_t wr_semaphore_give(int32_t semaphore)` | `-WR_EFULL` at `max_count` |
+
+**Event groups**: 24 bits programs set and wait for.
+
+| Call | |
+|---|---|
+| `int32_t wr_event_create(const char* name, uint32_t name_length)` | also `wr_event_open(name)` |
+| `int32_t wr_event_set(int32_t event, uint32_t bits)` | the bits after |
+| `int32_t wr_event_clear(int32_t event, uint32_t bits)` | the bits before |
+| `int32_t wr_event_get(int32_t event)` | |
+| `int32_t wr_event_wait(int32_t event, uint32_t bits, uint32_t flags, uint32_t timeout_ms)` | the bits when it was satisfied; any of `bits`, or all with `WR_EVENT_ALL`; `WR_EVENT_CLEAR` clears them |
+
+**Queues**: items of a fixed size, copied in and out.
+
+| Call | |
+|---|---|
+| `int32_t wr_queue_create(const char* name, uint32_t name_length, uint32_t item_size, uint32_t capacity)` | also `wr_queue_open(name, item_size, capacity)` |
+| `int32_t wr_queue_send(int32_t queue, const void* item, uint32_t timeout_ms)` | with timeout 0, `-WR_EFULL` when full |
+| `int32_t wr_queue_receive(int32_t queue, void* item, uint32_t timeout_ms)` | with timeout 0, `-WR_EEMPTY` when empty |
+
+### Processes
+
+Example: [`spawn.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/spawn.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_spawn(const void* module, uint32_t module_length, const wr_str* args, uint32_t argc, uint32_t priority, uint32_t stack_size)` | starts a program from bytes in memory; a handle to the child |
+| `int32_t wr_spawn_path(const char* path, uint32_t path_length, const wr_str* args, uint32_t argc, uint32_t priority, uint32_t stack_size)` | from a file; also `wr_spawn_path_cstr(path, args, argc, priority, stack)` |
+| `int32_t wr_wait(int32_t child, uint32_t timeout_ms)` | its exit code, `-WR_ETRAPPED` or `-WR_EKILLED`; then close the handle |
+| `int32_t wr_kill(int32_t child)` | |
+| `int32_t wr_self(void)` | this program's process id |
+| `int32_t wr_parent(void)` | the parent's id, 0 for none |
+
+Priority 0 is the parent's; a child never runs above its parent. Stack
+size 0 lets the child's metadata or the kernel choose. `wr_cstr("text")`
+makes one argument.
+
+### Pins
+
+Example: [`pins.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/pins.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_gpio_open(const char* name, uint32_t name_length, uint32_t flags)` | also `wr_gpio_open_cstr(name, flags)` |
+| `int32_t wr_gpio_set(int32_t pin, uint32_t level)` | |
+| `int32_t wr_gpio_get(int32_t pin)` | 0 or 1, outputs too |
+| `int32_t wr_gpio_set_mode(int32_t pin, uint32_t flags)` | for pins that turn around |
+| `int32_t wr_gpio_watch(int32_t pin, uint32_t edges)` | `WR_GPIO_RISING`, `WR_GPIO_FALLING`, or 0 to stop; then the pin is ready for `wr_wait_any` |
+| `int32_t wr_gpio_events(int32_t pin)` | edges since the last call, and resets that |
+
+Flags: `WR_GPIO_OUTPUT` (else an input), `WR_GPIO_PULL_UP`,
+`WR_GPIO_PULL_DOWN`, `WR_GPIO_OPEN_DRAIN`, `WR_GPIO_ACTIVE_LOW`,
+`WR_GPIO_INIT_HIGH` (the level an output starts at). Levels are as the
+program sees them: on a pin wired active-low, 1 still means "on". Closing
+gives the pin back as an input. Timing finer than the scheduler is what
+[pulse trains](#pulse-trains) and the buses are for.
+
+### Displays
+
+Example: [`display.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/display.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_display_open(const char* name, uint32_t name_length, uint32_t flags)` | flags 0; also `wr_display_open_cstr(name)`; `"main"` is the primary one |
+| `int32_t wr_display_get(int32_t display, uint32_t property)` | see below |
+| `int32_t wr_display_write(int32_t display, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t format, const void* pixels, uint32_t length)` | a rectangle of pixels; `length` is exactly its bytes |
+| `int32_t wr_display_fill(int32_t display, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t format, uint32_t color)` | a rectangle of one color |
+| `int32_t wr_display_flush(int32_t display)` | what was written shows no later than this |
+| `int32_t wr_display_set_brightness(int32_t display, uint32_t level)` | 0-255 |
+
+Properties: `WR_DISPLAY_WIDTH`, `_HEIGHT`, `_SHAPE` (`WR_DISPLAY_RECTANGLE`
+or `WR_DISPLAY_ROUND`), `_FORMAT` (the panel's own, the fastest),
+`_FORMATS` (`WR_DISPLAY_FORMAT_BIT(f)` of each accepted), `_DPI`,
+`_BRIGHTNESS`. Formats: `WR_PIXEL_MONO1` (1 bit, rows of whole bytes,
+leftmost pixel in the top bit), `WR_PIXEL_RGB565`, `WR_PIXEL_XRGB8888`.
+The kernel does not convert: write a format the display accepts. A program
+draws by rectangles, so it never needs a whole frame in memory; call
+`wr_display_flush` when a frame is complete (e-paper shows it there).
+
+### Input
+
+Example: [`input.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/input.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_input_open(const char* name, uint32_t name_length, uint32_t flags)` | flags 0; also `wr_input_open_cstr(name)`: `"buttons"`, `"bezel"`, `"touch"`, `"keyboard"` |
+| `int32_t wr_input_get(int32_t device, uint32_t property)` | `WR_INPUT_KIND`, `_WIDTH`, `_HEIGHT` (touch), `_STEPS_PER_TURN` (rotary) |
+| `int32_t wr_input_read(int32_t device, wr_input_event* events, uint32_t max_events)` | how many events it moved; 0 for none, it never waits |
+
+The device is ready for `wr_wait_any` while events wait. A
+`wr_input_event` has `type`, `code`, `value`, `x`, `y` and `time_ms`:
+
+| `type` | `code` | `value` |
+|---|---|---|
+| `WR_EVENT_KEY` | `WR_KEY_*`, `WR_BTN_*` (the Linux key codes) | `WR_KEY_RELEASED`, `_PRESSED`, `_REPEATED`, `_LONG_PRESS` |
+| `WR_EVENT_ROTATE` | `WR_REL_DIAL` (a bezel), `WR_REL_WHEEL` | detents, positive clockwise |
+| `WR_EVENT_TOUCH` | the finger, 0 for the first | `WR_TOUCH_DOWN`, `_MOVE`, `_UP`; position in `x`, `y` |
+| `WR_EVENT_TEXT` | 0 | a Unicode code point typed |
+| `WR_EVENT_DROPPED` | 0 | events lost before the next ones |
+
+Long presses and repeats come from the kernel with the board's timings, so
+they feel the same in every program.
+
+### I2C
+
+Example: [`i2c.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/i2c.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_i2c_open(const char* bus, uint32_t bus_length, uint32_t address, uint32_t flags)` | a device at a 7-bit address; flags 0; also `wr_i2c_open_cstr(bus, address)` |
+| `int32_t wr_i2c_transaction(int32_t device, const wr_i2c_op* ops, uint32_t count)` | up to 16 ops, `WR_I2C_WRITE` or `WR_I2C_READ`; no ops: is anyone at the address |
+| `int32_t wr_i2c_write(int32_t device, const void* data, uint32_t length)` | |
+| `int32_t wr_i2c_read(int32_t device, void* data, uint32_t length)` | |
+| `int32_t wr_i2c_write_read(int32_t device, const void* out, uint32_t out_length, void* in, uint32_t in_length)` | a register read: write, repeated start, read |
+
+Programs share the bus, one program per address. Errors: `-WR_ENACK` (no
+device, or it refused a byte), `-WR_EBUS`, `-WR_ETIMEOUT`. Only the calling
+program waits for a transaction.
+
+### SPI
+
+Example: [`spi.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/spi.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_spi_open(const char* bus, uint32_t bus_length, const char* cs, uint32_t cs_length, uint32_t mode, uint32_t frequency_hz)` | also `wr_spi_open_cstr(bus, cs, mode, frequency_hz)` |
+| `int32_t wr_spi_transaction(int32_t device, const wr_spi_op* ops, uint32_t count)` | 1 to 16 ops with chip select held: `WR_SPI_WRITE`, `_READ`, `_TRANSFER`, `_DELAY_US` |
+| `int32_t wr_spi_write(int32_t device, const void* data, uint32_t length)` | |
+| `int32_t wr_spi_transfer(int32_t device, const void* out, void* in, uint32_t length)` | send and receive at once |
+
+With a chip select pin name (`"lcd-cs"`) the kernel drives it and programs
+share the bus; with `""` the program takes the whole bus and drives chip
+select through [pins](#pins). Mode `WR_SPI_MODE_0` to `_3`, plus
+`WR_SPI_LSB_FIRST`; frequency 0 is the bus's fastest. Data/command and
+reset lines are pins.
+
+### Analog inputs
+
+Example: [`analog.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/analog.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_adc_open(const char* name, uint32_t name_length, uint32_t flags)` | flags 0; also `wr_adc_open_cstr(name)` |
+| `int32_t wr_adc_read(int32_t channel)` | the raw value |
+| `int32_t wr_adc_read_mv(int32_t channel)` | millivolts, calibrated where the board can |
+| `int32_t wr_adc_get(int32_t channel, uint32_t property)` | `WR_ADC_RESOLUTION`, `_MAX`, `_FULL_SCALE_MV` |
+
+Reading changes nothing, so programs share a channel.
+
+### PWM
+
+Example: [`pwm.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/pwm.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_pwm_open(const char* name, uint32_t name_length, uint32_t frequency_hz, uint32_t flags)` | on a pin by its name; it starts off; also `wr_pwm_open_cstr(name, hz, flags)` |
+| `int32_t wr_pwm_set_duty(int32_t output, uint32_t duty)` | 0 (off) to `WR_PWM_DUTY_MAX` (65535, fully on) on every chip |
+| `int32_t wr_pwm_set_frequency(int32_t output, uint32_t frequency_hz)` | |
+| `int32_t wr_pwm_get(int32_t output, uint32_t property)` | `WR_PWM_FREQUENCY` (what the hardware runs at), `WR_PWM_DUTY` |
+
+`WR_PWM_ACTIVE_LOW` makes "on" the pin's low. No free channel is
+`-WR_ELIMIT`.
+
+### Serial ports
+
+Example: [`uart.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/uart.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_uart_open(const char* name, uint32_t name_length, uint32_t baud, uint32_t format)` | also `wr_uart_open_cstr(name, baud, format)` |
+| `int32_t wr_uart_read(int32_t port, void* buffer, uint32_t max)` | what has arrived, 0 for nothing; it never waits |
+| `int32_t wr_uart_write(int32_t port, const void* data, uint32_t length)` | what fits in the send buffer: how many |
+| `int32_t wr_uart_wait_writable(int32_t port, uint32_t timeout_ms)` | until there is room again |
+| `int32_t wr_uart_write_all(int32_t port, const void* data, uint32_t length, uint32_t timeout_ms)` | all of it, waiting as needed |
+| `int32_t wr_uart_get(int32_t port, uint32_t property)` | `WR_UART_BAUD`, `_AVAILABLE`, `_ERRORS` (since the last ask) |
+
+Format 0 is 8 data bits, no parity, 1 stop bit; or `WR_UART_PARITY_EVEN`,
+`_PARITY_ODD`, `_STOP_2`, `_DATA_7`, `_FLOW_RTS_CTS`. The port is ready for
+`wr_wait_any` while received bytes wait (the kernel keeps 256).
+
+### Pulse trains
+
+Example: [`pulse.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/pulse.c).
+
+Addressable LEDs, infrared remotes, echo sensors: timing finer than a
+program keeps, done by hardware made for it.
+
+| Call | |
+|---|---|
+| `int32_t wr_pulse_open(const char* name, uint32_t name_length, uint32_t flags)` | on a pin; `WR_PULSE_RECEIVE` captures, else it sends; `WR_PULSE_IDLE_HIGH`; also `wr_pulse_open_cstr(name, flags)` |
+| `int32_t wr_pulse_send(int32_t channel, const uint32_t* items, uint32_t count, uint32_t carrier_hz)` | items `WR_PULSE_ITEM(high, ns)`; a carrier for infrared |
+| `int32_t wr_pulse_send_bits(int32_t channel, const void* data, uint32_t length, uint32_t zero_high_ns, uint32_t zero_low_ns, uint32_t one_high_ns, uint32_t one_low_ns)` | bytes, each bit as a high and a low time |
+| `int32_t wr_pulse_receive(int32_t channel, uint32_t* items, uint32_t max, uint32_t idle_ns, uint32_t timeout_ms)` | from the first edge until `idle_ns` without one: how many items |
+| `int32_t wr_pulse_get(int32_t channel, uint32_t property)` | `WR_PULSE_RESOLUTION`, nanoseconds of one tick |
+| `int32_t wr_ws2812_show(int32_t channel, const uint8_t* grb, uint32_t length)` | WS2812 LEDs: 3 bytes each, green, red, blue |
+| `void wr_nec_encode(uint8_t address, uint8_t command, uint32_t items[WR_NEC_ITEMS])` | an NEC infrared frame, sent at `WR_NEC_CARRIER_HZ` |
+| `int32_t wr_nec_decode(const uint32_t* items, uint32_t count, uint8_t* address, uint8_t* command)` | 0, or -1 when it is not one |
+
+Item arrays must be 4-byte aligned.
+
+### 1-Wire
+
+Example: [`onewire.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/onewire.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_onewire_open(const char* bus, uint32_t bus_length, uint64_t rom, uint32_t flags)` | a device by its ROM code, or `WR_ONEWIRE_WHOLE_BUS`; flags 0; also `wr_onewire_open_cstr(bus, rom)` |
+| `int32_t wr_onewire_transaction(int32_t device, const wr_onewire_op* ops, uint32_t count)` | up to 16 ops: `WR_ONEWIRE_WRITE`, `_READ`, `_WRITE_BITS`, `_READ_BITS`, `_POWER`, `_RESET` (whole bus) |
+| `int32_t wr_onewire_search(const char* bus, uint32_t bus_length, wr_onewire_search_state* state, uint32_t flags)` | the next ROM code: 1, or 0 when there are no more; also `wr_onewire_search_cstr(bus, state, flags)` |
+| `int32_t wr_onewire_write_read(int32_t device, const void* out, uint32_t out_length, void* in, uint32_t in_length)` | |
+| `uint8_t wr_onewire_crc8(const void* data, uint32_t length)` | |
+| `int32_t wr_ds18b20_convert(int32_t device)` | a DS18B20 temperature measurement, 750 ms |
+| `int32_t wr_ds18b20_read(int32_t device, int32_t* millicelsius)` | its result in thousandths of a degree |
+
+With a ROM code programs share the bus, and the kernel sends the reset and
+match ROM before each transaction; with the whole bus the program sends
+them itself (as Arduino's OneWire library does). `-WR_ENACK`: no device
+answered.
+
+### Counters
+
+Example: [`counter.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/counter.c).
+
+Pulse counters and quadrature encoders: the hardware counts, so no edge is
+lost while the program is busy.
+
+| Call | |
+|---|---|
+| `int32_t wr_counter_open(const char* name, uint32_t name_length, uint32_t mode, uint32_t filter_ns)` | also `wr_counter_open_cstr(name, mode, filter_ns)` |
+| `int32_t wr_counter_read(int32_t counter, int32_t* count)` | a 32-bit count that wraps: subtract two reads for a distance |
+| `int32_t wr_counter_set(int32_t counter, int32_t count)` | |
+| `int32_t wr_counter_watch(int32_t counter, int32_t low, int32_t high)` | ready for `wr_wait_any` while the count is below `low` or above `high`; `INT32_MIN, INT32_MAX` stops |
+| `int32_t wr_counter_get(int32_t counter, uint32_t property)` | `WR_COUNTER_KIND` (`_PULSE` or `_QUADRATURE`), `_MAX_HZ`, `_FILTER_NS` |
+
+Modes: `WR_COUNTER_RISING`, `_FALLING`, `_BOTH` for a pulse counter;
+`WR_COUNTER_X1`, `_X2`, `_X4` for an encoder. `filter_ns` is the shortest
+pulse that counts (0: none).
+
+### Analog outputs
+
+Example: [`analog.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/analog.c).
+
+| Call | |
+|---|---|
+| `int32_t wr_dac_open(const char* name, uint32_t name_length, uint32_t flags)` | flags 0; also `wr_dac_open_cstr(name)`; it starts at 0 |
+| `int32_t wr_dac_write(int32_t output, uint32_t raw)` | up to `WR_DAC_MAX` |
+| `int32_t wr_dac_write_mv(int32_t output, uint32_t mv)` | the nearest step, up to `WR_DAC_FULL_SCALE_MV` |
+| `int32_t wr_dac_get(int32_t output, uint32_t property)` | `WR_DAC_RESOLUTION`, `_MAX`, `_FULL_SCALE_MV`, `_VALUE` |
+
+### Program metadata
+
+Each at most once, at file scope:
+
+| Macro | |
+|---|---|
+| `WR_APP_NAME("Clock")` | the name shown for the program |
+| `WR_APP_STACK_SIZE(4096)` | its interpreter stack in bytes, unless whoever starts it picks one |
+| `WR_APP_ABI_VERSION()` | the ABI version it was written for |
+
+A program that overflows its stack traps and ends alone; the board's tools
+report the most a program used, so the size can be set from a measurement.
+
+### When the device sleeps
+
+A board may save everything, sleep deeply and go on where it stopped. To a
+program this is a long pause between two instructions: the clock includes
+the sleep, a timeout that fell due during it ends at once, handles, queues,
+timers, children and open files are as they were, and devices are set up
+again as the program left them. What happened during the sleep (edges,
+key presses, serial bytes) is lost, except what woke the board.
+
+### Errors
+
+| Error | |
+|---|---|
+| `WR_EFAULT` | a pointer or range lies outside the program's memory |
+| `WR_EINVAL` | an argument is invalid |
+| `WR_EBADH` | not an open handle of the right kind |
+| `WR_ENOMEM` | out of memory |
+| `WR_ELIMIT` | too many handles, processes or arguments |
+| `WR_ENOTFOUND` | no such file or name |
+| `WR_ETIMEOUT` | the timeout ran out |
+| `WR_EABORTED` | the wait was cancelled |
+| `WR_EBUSY` | the wait ended because the program was paused; a mutex this program holds already |
+| `WR_ENOTOWNER` | the mutex belongs to another program |
+| `WR_EFULL` | the queue or semaphore is full |
+| `WR_EEMPTY` | the queue is empty |
+| `WR_EUNSUPPORTED` | not on this board, or a call newer than the kernel |
+| `WR_ETOOLONG` | a string is too long |
+| `WR_EBADPROGRAM` | the module cannot be loaded |
+| `WR_EISDIR` | the path is a directory |
+| `WR_ENOTDIR` | a path component is not a directory |
+| `WR_EDEAD` | the process has already ended |
+| `WR_EMISMATCH` | a named object exists with other parameters |
+| `WR_ETRAPPED` | `wr_wait`: the child trapped |
+| `WR_EKILLED` | `wr_wait`: the child was killed |
+| `WR_EINUSE` | another program uses it |
+| `WR_ENACK` | I2C: no device, or a byte was refused; 1-Wire: no device answered |
+| `WR_EBUS` | the bus failed: lost arbitration, stuck lines |
+
+## On a board
+
+A board gives the kernel a clock, says where output goes, names its
+devices, and runs the scheduler. These are the calls it uses; `os.h`
+describes each, and [docs/porting.md](docs/porting.md) walks through
+them.
+
+| | |
+|---|---|
+| `os_init`, `os_shutdown` | start and stop |
+| `os_clock_port_set`, `os_clock_poll` | the board's millisecond clock |
+| `os_output_port_set` | where programs' output goes (a serial port, a log per program) |
+| `os_fs_mount` | a file system at a path (`/sd`, `/apps`) |
+| `os_page_store_set`, `os_page_store_add` | storage for memory larger than RAM (an SD card, SPI RAM, flash) |
+| `os_task_create`, `os_task_spawn_path` | start a program from bytes or from a file |
+| `os_schedule` | run the programs, a slice at a time |
+| `os_get_next_wakeup_ms`, `os_system_save`, `os_system_restore` | deep sleep and waking where it stopped |
+| `hw_gpio_add_pin`, `hw_i2c_add_bus`, `hw_display_add`, ... | the board's devices by the names programs ask for ([hw/docs/porting.md](hw/docs/porting.md)) |
 
 ## Examples
 
@@ -271,53 +606,6 @@ the kernel gives it kernel time, task sleeps and the output port.
 small, complete hosts and programs for every layer: the interpreter alone,
 a mini OS of the interpreter and the devices, and this kernel with tasks,
 queues and devices, each built and run in CI.
-
-## Guest programs
-
-Any language that compiles to WebAssembly with WASI preview 1 works. Beyond
-WASI, programs import the wasm-rtos ABI: kernel objects behind per-program
-handles (mutexes, semaphores, event groups, queues, named to share them
-between programs), counting timers, waiting for several objects at once,
-child processes, GPIO pins, displays, input devices, I2C, SPI and 1-Wire buses, analog inputs and outputs, PWM outputs, serial ports, pulse trains and counters. [`docs/abi.md`](docs/abi.md) is the specification,
-[`wit/kernel.wit`](wit/kernel.wit) the interface description, and
-[`include/wasm-rtos.h`](include/wasm-rtos.h) declares everything for C and C++:
-
-```c
-#include "wasm-rtos.h"
-#include <unistd.h>
-
-WR_APP_NAME("blink");
-WR_APP_STACK_SIZE(4096);
-
-int main(void)
-{
-    int32_t ticks = wr_timer_create(500, WR_TIMER_PERIODIC);
-    wr_timer_start(ticks);
-    for (;;)
-    {
-        wr_wait_any(&ticks, 1, WR_WAIT_FOREVER);
-        wr_timer_read(ticks);
-        /* toggle something */
-    }
-}
-```
-
-Time, sleeping and yielding are plain WASI (`clock_gettime`, `usleep`,
-`sched_yield`); the kernel answers them so that only the calling program
-waits. A program states its interpreter stack and name in its
-`wasm-rtos.app` section; the creator's `stack_size` argument wins over it,
-and without either the task gets `OS_DEFAULT_STACK_SIZE`. Overflowing the
-stack traps; `os_task_get_memory_usage` reports the most a task has used, so
-the size can be set from a measurement.
-
-ABI 1.x is frozen at 1.8: a program built for any 1.x runs on every 1.x
-kernel, older or newer. A call the kernel does not have yet returns
-`-WR_EUNSUPPORTED` and a WASI call it does not answer returns `ENOSYS`, so
-programs load everywhere and check. A child never runs above the priority
-of the program that started it. CI holds the kernel to the frozen list
-[`docs/abi-1.8.txt`](docs/abi-1.8.txt) (`tools/check-abi.py`).
-
-`os.h` documents every call and its status codes.
 
 ## Tests
 
