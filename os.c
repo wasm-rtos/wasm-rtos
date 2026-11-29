@@ -1368,7 +1368,7 @@ OsStatus os_task_get_memory_address(
 }
 
 /* What the task made in the interpreter goes; its memory too, unless keep_memory (swap). */
-static void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
+void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
 {
     if (task == NULL)
     {
@@ -1415,9 +1415,6 @@ static void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
     task->wasm_results = NULL;
 }
 
-void os_task_cleanup_wasm(OsTaskHandle task) { os_task_drop_wasm(task, 0U); }
-
-void os_task_release_wasm(OsTaskHandle task) { os_task_drop_wasm(task, 1U); }
 
 /* Reject a program whose function imports are not all answered, before any of its code runs. */
 static OsStatus os_check_module_imports(OsTaskHandle task, const OsImportLink* link)

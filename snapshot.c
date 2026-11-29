@@ -122,13 +122,13 @@ OsStatus os_task_read_snapshot(OsTaskHandle task, OsSnapshotRead read, void* con
     {
         OsLastError error = g_os.last_error;
         OsStatus recreated = OS_STATUS_OK;
-        os_task_cleanup_wasm(task);
+        os_task_drop_wasm(task, 0U);
         recreated = os_task_create_wasm(task, task->wasm_bytes, task->wasm_size, task->entry_function_name,
                                         task->stack_size);
         g_os.last_error = error;
         if (recreated != OS_STATUS_OK)
         {
-            os_task_cleanup_wasm(task);
+            os_task_drop_wasm(task, 0U);
         }
     }
     return status;
@@ -469,11 +469,11 @@ OsStatus os_task_swap_out(OsTaskHandle task)
             }
         }
         /* The memory stays in the task's store (decision 18), whichever instance made it; the rest goes. */
-        os_task_release_wasm(task);
+        os_task_drop_wasm(task, 1U);
     }
     else
     {
-        os_task_cleanup_wasm(task);
+        os_task_drop_wasm(task, 0U);
     }
     task->swapped = 1U;
     os_clear_last_error();
@@ -510,7 +510,7 @@ OsStatus os_task_swap_in(OsTaskHandle task)
     if (status != OS_STATUS_OK)
     {
         /* The state and the memory stay; the task can be brought back later. */
-        os_task_release_wasm(task);
+        os_task_drop_wasm(task, 1U);
         os_set_last_error(task, "swap_in", result != NULL ? result : "cannot recreate the runtime", status);
         return status;
     }

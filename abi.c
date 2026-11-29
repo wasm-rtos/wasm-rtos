@@ -260,8 +260,8 @@ static OsAbiHandle* os_abi_handle_get(int32_t handle, OsObjectType type)
     return &state->handles[handle - 1];
 }
 
-/* Give a freshly made object (already adopted) a handle, or delete it. */
-static int32_t os_abi_handle_for_new(OsObjectType type, uint32_t id)
+/* A handle to an object the task now holds (just made, or opened by name), or the hold given back. */
+static int32_t os_abi_handle_or_release(OsObjectType type, uint32_t id)
 {
     int32_t handle = os_abi_handle_new(type, id);
     if (handle < 0)
@@ -358,7 +358,7 @@ static int32_t os_abi_adopt(OsObjectType type, uint32_t id, const char* name, ui
         os_object_release(type, id);
         return hw_abi_error(status);
     }
-    return os_abi_handle_for_new(type, id);
+    return os_abi_handle_or_release(type, id);
 }
 
 static OS_HOST_FUNCTION(os_abi_mutex_create)
@@ -380,12 +380,7 @@ static OS_HOST_FUNCTION(os_abi_mutex_create)
     }
     if (os_abi_open_named(OS_OBJECT_MUTEX, name, name_length, &id))
     {
-        result = os_abi_handle_new(OS_OBJECT_MUTEX, id);
-        if (result < 0)
-        {
-            os_object_release(OS_OBJECT_MUTEX, id);
-        }
-        OS_HOST_RETURN(result);
+        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_MUTEX, id));
     }
     status = os_mutex_create(&mutex);
     if (status != OS_STATUS_OK)
@@ -461,12 +456,7 @@ static OS_HOST_FUNCTION(os_abi_semaphore_create)
             os_object_release(OS_OBJECT_SEMAPHORE, id);
             OS_HOST_RETURN(-WR_EMISMATCH);
         }
-        result = os_abi_handle_new(OS_OBJECT_SEMAPHORE, id);
-        if (result < 0)
-        {
-            os_object_release(OS_OBJECT_SEMAPHORE, id);
-        }
-        OS_HOST_RETURN(result);
+        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_SEMAPHORE, id));
     }
     status = os_semaphore_create(&semaphore, max_count, initial_count);
     if (status != OS_STATUS_OK)
@@ -531,12 +521,7 @@ static OS_HOST_FUNCTION(os_abi_event_create)
     }
     if (os_abi_open_named(OS_OBJECT_EVENT_GROUP, name, name_length, &id))
     {
-        result = os_abi_handle_new(OS_OBJECT_EVENT_GROUP, id);
-        if (result < 0)
-        {
-            os_object_release(OS_OBJECT_EVENT_GROUP, id);
-        }
-        OS_HOST_RETURN(result);
+        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_EVENT_GROUP, id));
     }
     status = os_event_group_create(&event_group);
     if (status != OS_STATUS_OK)
@@ -666,12 +651,7 @@ static OS_HOST_FUNCTION(os_abi_queue_create)
             os_object_release(OS_OBJECT_QUEUE, id);
             OS_HOST_RETURN(-WR_EMISMATCH);
         }
-        result = os_abi_handle_new(OS_OBJECT_QUEUE, id);
-        if (result < 0)
-        {
-            os_object_release(OS_OBJECT_QUEUE, id);
-        }
-        OS_HOST_RETURN(result);
+        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_QUEUE, id));
     }
     status = os_queue_create(&queue, item_size, capacity);
     if (status != OS_STATUS_OK)

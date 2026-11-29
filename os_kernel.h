@@ -263,6 +263,8 @@ struct OsTask
         OsMutexHandle mutex;
         OsSemaphoreHandle semaphore;
         OsEventGroupHandle event_group;
+        /* Whichever of them, to compare (os_select_waiter). */
+        const void* any;
     } wait_object;
     uint64_t wait_sequence;
     uint8_t* wait_queue_item;
@@ -552,9 +554,11 @@ OsStatus os_task_get_memory_address(
     uint32_t byte_count,
     uint32_t* out_wasm_address
 );
-void os_task_cleanup_wasm(OsTaskHandle task);
-/* As os_task_cleanup_wasm, the memory kept in the task's store (swapped out, or a swap-in that failed). */
-void os_task_release_wasm(OsTaskHandle task);
+/*
+ * What the task made in the interpreter goes; keep_memory 1 leaves its memory in the task's store (swapped
+ * out, or a swap-in that failed).
+ */
+void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory);
 OsStatus os_wasm_snapshot_result_to_status(WmResult result);
 void os_preempt_for_higher_priority_ready_task(void);
 OsStatus os_begin_task_wait(

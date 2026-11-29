@@ -266,7 +266,7 @@ OsStatus os_schedule(void)
     {
         if (task->state == OS_TASK_DEAD)
         {
-            os_task_cleanup_wasm(task);
+            os_task_drop_wasm(task, 0U);
         }
 
         os_recalculate_task_counters();

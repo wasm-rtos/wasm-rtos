@@ -1570,8 +1570,8 @@ whose host is the task.
 
 - The task's store is made with its first instance and freed with the
   task; dying, the task's store gives back everything, memory included
-  (`os_task_cleanup_wasm`); swapping out, all but the memory
-  (`os_task_release_wasm`), and a swap-in that fails does the same, so
+  (`os_task_drop_wasm(task, 0)`); swapping out, all but the memory
+  (`os_task_drop_wasm(task, 1)`), and a swap-in that fails does the same, so
   the task can come back later. The store frees the task's objects in its
   own order: the loader's instances before the module the task parsed for
   itself, which the first build freed too early (AddressSanitizer).
