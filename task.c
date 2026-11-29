@@ -747,7 +747,7 @@ void os_task_free(OsTaskHandle task)
         return;
     }
 
-    os_task_cleanup_wasm(task);
+    os_task_drop_wasm(task, 0U);
     os_swap_discard(task);
     /* Nothing of the task is left in it now. */
     wm_store_free(task->store);
@@ -1326,7 +1326,7 @@ void os_set_task_dead(OsTaskHandle task)
     os_timer_delete_for_task(task);
     task->state = OS_TASK_DEAD;
     task->wake_tick_ms = 0U;
-    os_task_cleanup_wasm(task);
+    os_task_drop_wasm(task, 0U);
     /* A dead program's handles go now, so the objects it held do too. */
     os_abi_release_task(task);
 #if OS_HAS_PROCESSES

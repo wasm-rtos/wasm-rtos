@@ -1640,7 +1640,7 @@ static void os_system_link(OsSystemStream* stream, const OsSystemLinks* links)
 /* A task that could not be restored ends as one that traps: its objects and its parent see it end. */
 static void os_system_end_lost(OsTaskHandle task, const char* reason, OsStatus status)
 {
-    os_task_cleanup_wasm(task);
+    os_task_drop_wasm(task, 0U);
     os_set_last_error(task, "restore", reason, status);
     os_task_record_error(task);
     os_record_task_exit(task, OS_TASK_EXIT_WASM_ERROR, 1U);
