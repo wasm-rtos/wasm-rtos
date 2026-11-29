@@ -10,9 +10,10 @@
  * NUL-terminated string instead. Time, sleeping and yielding are WASI
  * (clock_gettime, nanosleep/usleep, sched_yield). See docs/abi.md.
  *
- * ABI 1.x is frozen at 1.8: what is declared here does not change within
- * 1.x. A program built with a newer 1.x header still loads on this kernel;
- * calls this kernel lacks return -WR_EUNSUPPORTED.
+ * ABI 1.x is frozen at 1.8: the imports and constants declared here do not
+ * change within 1.x. A program built with a newer 1.x header still loads on
+ * this kernel; calls this kernel lacks return -WR_EUNSUPPORTED. Helpers for
+ * chips and buses are wasm-rtos-libraries' devices/wasm-rtos-devices.h.
  */
 
 #include <stdint.h>
@@ -116,22 +117,8 @@ static inline wr_str wr_cstr(const char* text)
 #define wr_event_open(name) wr_event_create((name), wr_strlen(name))
 #define wr_queue_open(name, item_size, capacity) wr_queue_create((name), wr_strlen(name), (item_size), (capacity))
 
-/* DS18B20 and alike (family 0x28): start a 12-bit conversion and wait the
- * 750 ms it takes, powering parasite-powered sensors through the strong
- * pull-up where the bus has one. */
+/* The 1-Wire family code of DS18B20 sensors and alike (their helpers are in wasm-rtos-libraries). */
 #define WR_DS18B20_FAMILY 0x28u
-static inline int32_t wr_ds18b20_convert(int32_t device)
-{
-    static const uint8_t convert = 0x44;
-    wr_onewire_op ops[2] = { { WR_ONEWIRE_WRITE, (void*)&convert, 1u }, { WR_ONEWIRE_POWER, 0, 750u } };
-    int32_t result = wr_onewire_transaction(device, ops, 2u);
-    if (result != -WR_EUNSUPPORTED)
-        return result;
-    result = wr_onewire_transaction(device, ops, 1u);
-    if (result == 0)
-        wr_sleep_ms(750u);
-    return result;
-}
 
 #define wr_spawn_path_cstr(path, args, argc, priority, stack) \
     wr_spawn_path((path), wr_strlen(path), (args), (argc), (priority), (stack))
