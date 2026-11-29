@@ -106,11 +106,7 @@ OsStatus os_task_read_snapshot(OsTaskHandle task, OsSnapshotRead read, void* con
         return OS_STATUS_BUSY;
     }
 
-    {
-        OS_HEAP_ENTER(task);
-        result = wm_snapshot_read(task->wasm_runtime, task->wasm_instance, os_snapshot_stream_read, &stream);
-        OS_HEAP_LEAVE();
-    }
+    result = wm_snapshot_read(task->wasm_runtime, task->wasm_instance, os_snapshot_stream_read, &stream);
     status = os_snapshot_stream_status(&stream, result);
     if (status == OS_STATUS_OK)
     {
@@ -127,12 +123,8 @@ OsStatus os_task_read_snapshot(OsTaskHandle task, OsSnapshotRead read, void* con
         OsLastError error = g_os.last_error;
         OsStatus recreated = OS_STATUS_OK;
         os_task_cleanup_wasm(task);
-        {
-            OS_HEAP_ENTER(task);
-            recreated = os_task_create_wasm(task, task->wasm_bytes, task->wasm_size, task->entry_function_name,
-                                            task->stack_size);
-            OS_HEAP_LEAVE();
-        }
+        recreated = os_task_create_wasm(task, task->wasm_bytes, task->wasm_size, task->entry_function_name,
+                                        task->stack_size);
         g_os.last_error = error;
         if (recreated != OS_STATUS_OK)
         {
@@ -226,8 +218,7 @@ OsStatus os_task_load_snapshot(OsTaskHandle task, const uint8_t* buffer, uint32_
 void os_swap_discard(OsTaskHandle task)
 {
     os_page_image_drop(&task->swap_image);
-    wm_memory_free(task->swapped_memory);
-    task->swapped_memory = NULL;
+    wm_memory_free(os_task_kept_memory(task));
 }
 
 /* Every swapped-out task's state, to fn, for a page store that leaves; the first error stops it. */
@@ -278,7 +269,7 @@ void os_tasks_end_on_slots(uint32_t first, uint32_t count, const char* error)
         uint32_t i = 0U;
         int on = task->state != OS_TASK_DEAD &&
                  ((task->wasm_instance != NULL && os_memory_on_slots(wm_instance_memory(task->wasm_instance), first, count)) ||
-                  os_memory_on_slots(task->swapped_memory, first, count));
+                  os_memory_on_slots(os_task_kept_memory(task), first, count));
         for (i = 0U; !on && task->state != OS_TASK_DEAD && i < task->swap_image.count; ++i)
         {
             on = task->swap_image.slots[i] - first < count;
@@ -476,22 +467,14 @@ OsStatus os_task_swap_out(OsTaskHandle task)
                     (void)wm_memory_frame_take(memory, index);
                 }
             }
-            task->swapped_memory = wm_instance_detach_memory(task->wasm_instance);
-            /*
-             * A memory the program's instance does not own (a loader's program that imports
-             * one the loader made, decision 17) cannot be kept apart: the task stays in RAM.
-             */
-            if (task->swapped_memory == NULL)
-            {
-                os_swap_discard(task);
-                status = OS_STATUS_UNSUPPORTED;
-                os_set_last_error(task, "swap_out", "unsupported: the program's memory is not its own", status);
-                return status;
-            }
         }
+        /* The memory stays in the task's store (decision 18), whichever instance made it; the rest goes. */
+        os_task_release_wasm(task);
     }
-
-    os_task_cleanup_wasm(task);
+    else
+    {
+        os_task_cleanup_wasm(task);
+    }
     task->swapped = 1U;
     os_clear_last_error();
     return OS_STATUS_OK;
@@ -517,27 +500,17 @@ OsStatus os_task_swap_in(OsTaskHandle task)
     }
     has_state = task->swap_image.count > 0U;
 
+    /* The new instance is made on the memory its store kept (os_task_create_wasm). */
+    status = os_task_create_wasm(task, task->wasm_bytes, task->wasm_size, task->entry_function_name,
+                                 task->stack_size);
+    if (status == OS_STATUS_OK && has_state)
     {
-        WmMemory* kept = task->swapped_memory;
-        OS_HEAP_ENTER(task);
-        /* With a kept memory the new instance takes it (os_task_create_wasm). */
-        status = os_task_create_wasm(task, task->wasm_bytes, task->wasm_size, task->entry_function_name,
-                                     task->stack_size);
-        if (status == OS_STATUS_OK && has_state)
-        {
-            status = os_page_image_load(&task->swap_image, task->wasm_runtime, task->wasm_instance, &result);
-        }
-        OS_HEAP_LEAVE();
-        if (status != OS_STATUS_OK && kept != NULL && task->swapped_memory == NULL && task->wasm_instance != NULL)
-        {
-            /* The memory goes back apart, so the task can be brought back later. */
-            task->swapped_memory = wm_instance_detach_memory(task->wasm_instance);
-        }
+        status = os_page_image_load(&task->swap_image, task->wasm_runtime, task->wasm_instance, &result);
     }
     if (status != OS_STATUS_OK)
     {
-        /* The state stays; the task can be brought back later. */
-        os_task_cleanup_wasm(task);
+        /* The state and the memory stay; the task can be brought back later. */
+        os_task_release_wasm(task);
         os_set_last_error(task, "swap_in", result != NULL ? result : "cannot recreate the runtime", status);
         return status;
     }

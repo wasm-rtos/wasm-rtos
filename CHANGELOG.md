@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A task is a store** (decision 18, on wasm-rtos-vm decision 25):
+  everything a task makes in the interpreter is in one store, freed with
+  it. A program's module shared by its processes is the engine's,
+  charged to none of them, freed after its last instance: deleting the
+  process that parsed it first no longer writes into freed memory under
+  `OS_HAS_MEMORY_ACCOUNTING` (with the interpreter's `WM_STORE_BYTES=1`).
+  `os_task_set_memory_limit`: a task's linear memory and tables held to a
+  limit, asked by the interpreter before they grow; over it the task is
+  refused alone, in every build. Swapping out keeps the memory in the
+  store, so a program importing its loader's memory swaps out too.
+  `OsLoader.build` is given the store. The accounting header, its global
+  and `OS_HEAP_ENTER` go.
 - **A loader's task swaps out as any** (decision 17): back from swap the
   loader builds on the memory kept apart (`OsLoader.build`'s `memory`)
   and nothing starts again. A program that imports a memory its loader

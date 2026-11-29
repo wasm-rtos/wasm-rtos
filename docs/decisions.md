@@ -1469,3 +1469,180 @@ whole system saved and restored), the kernel's tests through
 wasm-rtos-vm's `check.sh` (91/91, also paged), and on the boards a linked
 task swapped out inside the library and back with 3 frames on the store
 (ESP32, Black Pill).
+
+## 18. A task is a store
+
+**Decided and built (2026-11-28).** On wasm-rtos-vm decision 25: «я хочу
+сделать правильней».
+
+### Problem
+
+What a task owns in the interpreter is held by five things of the
+kernel's own: `wasm_module` with `module_shared`, `wasm_instance`,
+`wasm_runtime`, `swapped_memory` while it is swapped out, and its
+`memory_account`, to which every interpreter allocation is charged
+through a global switched around each piece of work (`OS_HEAP_ENTER`,
+six places) and an account pointer before each allocation. A program's
+module shared by its processes (decision 9) is charged to the one that
+parsed it; freed after that task is deleted, the kernel writes its count
+into the freed task (AddressSanitizer: two tasks spawned of one program,
+the first deleted, then the second). A program importing a memory its
+loader made cannot swap out (decision 17: nobody owns the memory to keep
+it apart). A task can be measured (`interpreter_bytes`, only with
+`OS_HAS_MEMORY_ACCOUNTING`) but not held to a limit.
+
+### Decision
+
+**Each task is one store of the interpreter** (wasm-rtos-vm decision 25),
+whose host is the task.
+
+- **Made in it**: the task's runtime, its instance, the module of a task
+  the host created from its own bytes (`os_task_create`), and whatever
+  its loader builds. Deleting the task frees the store: one call instead
+  of the module, instance and memory freed in their order.
+- **Programs (decision 9)**: the program's module is the engine's, loaded
+  with no store; the program asks to be told when its last instance goes
+  (`wm_module_on_unused`) and frees it then. `module_users` and
+  `module_shared` go; "freed while no process has an instance, parsed
+  again when one comes back" is what the engine's count says.
+- **Memory of a task**: `interpreter_bytes` is the store's bytes
+  (`wm_store_bytes`) where the interpreter counts them (`WM_STORE_BYTES=1`,
+  with `OS_HAS_MEMORY_ACCOUNTING`); what is shared
+  (programs' modules, the code cache, host functions, WASI) is charged
+  to no task, and the system reports it once (a field in the system's
+  memory usage). `OS_HAS_MEMORY_ACCOUNTING`, `g_os_memory_account`,
+  `OS_HEAP_ENTER` and the header before each allocation go.
+- **A memory limit per task**: `os_task_set_memory_limit(task, bytes)`
+  (0: none) of its linear memory and tables, kept in the task. The
+  interpreter asks the kernel before the task's memory or a table is made
+  or grows (`wm_set_store_growing`, the store's host is the task), as it
+  asks the page store before frames are promised. Over it `memory.grow`
+  and `table.grow` give -1 and a memory the task would need is not made;
+  the other tasks and the kernel go on. Nothing is counted for it: every
+  build has it, AVR too.
+- **Swap (decisions 4, 17)**: swapping out releases the store
+  (`wm_store_release`): everything but its memory goes, the memory's
+  frames to the page store. Coming back, the instance is made in the
+  same store on that memory. `swapped_memory` goes, and with it the
+  detaching back on a failed swap-in; a program importing a memory its
+  loader made swaps out as any (decision 17's `OS_STATUS_UNSUPPORTED`
+  goes).
+- **Loaders (decision 16)**: `build` is given the task's store and makes
+  everything in it; back from swap it is given the store's memory, as
+  now. `free` frees the loader's own state only: what it made in the
+  store goes with the store. A loader written before (only dylink's)
+  changes with it.
+- **Host functions and WASI's** stay the kernel's, shared, made once,
+  charged to no task (as now).
+
+### Why
+
+- The task is the process; the interpreter's store is its process: one
+  owner, so the hole of decision 9 cannot happen, and five fields become
+  one.
+- A limit is what keeps one program from taking the heap from the others,
+  the memory side of "one program does not take the system down".
+
+### Instead
+
+- **Charge shared modules to no task** (about 20 lines in `os.c`): fixes
+  the hole only.
+- **Keep the account pointer before each allocation, pointing to the
+  store's account**: right, and no longer needed once the engine counts
+  a store's bytes.
+- **The limit in a program's wasm-rtos.app section**: later, on top of
+  `os_task_set_memory_limit`; who may set it (the host, a parent) is
+  that decision's.
+
+### Steps
+
+| # | What | Where | Status |
+|---|---|---|---|
+| 1 | vm decision 25 built | wasm-rtos-vm | done |
+| 2 | A store per task; create, delete, the loader's `build` in it | `os.c`, `task.c` | done |
+| 3 | Programs on `wm_module_on_unused` | `program.c` | done |
+| 4 | Memory usage from the store; the accounting header and globals out; `os_task_set_memory_limit` | `os.c`, `os.h` | done |
+| 5 | Swap and deep sleep through `wm_store_release`; a loader's memory swaps out | `snapshot.c`, `system.c` | done |
+| 6 | Tests: two processes of a program, the first deleted (the hole); a task over its limit ends alone; swap of a program importing a loader's memory; memory usage of shared and own; the suite with every memory paged | wasm-rtos-tests, wasm-rtos-dylink | done |
+| 7 | Boards: ESP32, Black Pill, the Uno's mini OS | board tests | ESP32 done |
+
+### Built
+
+- The task's store is made with its first instance and freed with the
+  task; dying, the task's store gives back everything, memory included
+  (`os_task_cleanup_wasm`); swapping out, all but the memory
+  (`os_task_release_wasm`), and a swap-in that fails does the same, so
+  the task can come back later. The store frees the task's objects in its
+  own order: the loader's instances before the module the task parsed for
+  itself, which the first build freed too early (AddressSanitizer).
+- `OsLoader.build` is given the task's store before the program: a loader
+  built before (only dylink's) changes with it.
+- A program's module is the engine's (`wm_module_load`, no store) and the
+  program frees it when told of its last instance. The engine counts
+  instances, not holders: after an instance that failed, the task asks
+  for the program's module again before it tries once more.
+- The global "account now", the six `OS_HEAP_ENTER` places, the account
+  pointer before each allocation and the kernel's allocator go:
+  `interpreter_bytes` is the store's (`OS_HAS_MEMORY_ACCOUNTING`, kept as
+  the switch that reports it, which needs the interpreter's
+  `WM_STORE_BYTES=1`: the kernel refuses to build otherwise).
+- Built first with the limit as a number of every byte of the store, the
+  count always on (vm decision 25): about 300 bytes more a task on the
+  boards. Changed: the kernel answers the interpreter's question before
+  growth, and the count is only for the report.
+- Lines: 201 in, 301 out in the kernel's sources.
+
+### Checks
+
+- wasm-rtos-tests, 92 tests (91 and `task_store`), plain and with every
+  memory paged; every configuration the CI builds, with `-Werror`.
+  `task_store`, 11 checks, also under AddressSanitizer: two processes of
+  one program, the one that parsed the module deleted first, the other
+  ends (the hole of decision 9, reproduced before under AddressSanitizer
+  with a program spawned twice); a task with its own module charged for
+  it, a process of the program not; a task held to its memory and three
+  pages more gets three, memory.grow then -1, it ends as it chose,
+  another grows by 63.
+- dylink's test, a program importing its memory swapped out and back
+  (decision 17's `OS_STATUS_UNSUPPORTED` gone).
+- Broken on purpose: the program's module charged to a task's store,
+  swapping out that frees the memory, a module never freed: the suite
+  fails; a failed swap-in that frees the memory: dylink's test fails.
+- `instance_fail` and `code_store` fail under AddressSanitizer before
+  this change as after (they measure the heap and time); plain, they
+  pass.
+- ESP32 as built now (growth asked, no header), the same board: 24 of 24,
+  nothing leaked, 18 programs at once as before stores; with the card, a
+  task linked with its library 29768 bytes of heap and the second 26704,
+  28 more than before stores (29740, 26676; 30236 and 27104 with the
+  header); 500 round trips 95 ms (88 before stores, 113 with the header:
+  where the code lies in the flash cache, no work more a message).
+- Black Pill as built now: the same 21 of 22 (CoreMark does not fit,
+  before stores too), nothing leaked; a task with CoreMark's module 96
+  bytes more than before stores (26776 free after it, 26872 before,
+  26592 with the header); 500 round trips 74 ms as before; 10 programs at
+  once (9 before: where the last creation fails moved, not a gain).
+  As first built, with the header on every allocation:
+- ESP32 (esp32dev), the kernel's board checks before and after, on the
+  same board: 24 of 24 both, nothing leaked. A task takes about 340 bytes
+  more of heap (the header before each allocation, the store): 17
+  programs at once where 18 fitted. 500 round trips through queues 88 ms
+  before, 113 after, every run the same; with `WM_STORE_BYTES=0` 95 ms
+  and 18 programs. No allocation is made per message (about 8000 in the
+  whole run of the checks, before and after alike on a computer), so the
+  time is where the code lies in the 32 KiB flash cache, which moved the
+  same exchange from 45 to 89 ms before when the interpreter's loop grew;
+  CoreMark 21.40 before, 21.94 after.
+- Black Pill (STM32F411, the engine's heap of 104 KiB), before and after:
+  the same 21 of 22 (CoreMark does not fit, before as after); fib(24)
+  318 ms both, 500 round trips 74 and 75 ms; 9 programs at once both; a
+  task with CoreMark's module 280 bytes more.
+- What a task costs, measured on a computer with the same heap (TLSF, an
+  arena of 104 KiB) and the board checks' program: 12288 bytes before,
+  12888 after, 12440 with `WM_STORE_BYTES=0`; 26 allocations live in a
+  task (25 before: the store). The header is 16 bytes on 64-bit, 8 on the
+  boards, and the heap takes for each block what it took before plus the
+  header, no more: the cost is the header times the allocations a task
+  keeps, about 2.5 percent on the boards. 8 tasks fit the arena before,
+  7 after. Fewer, larger allocations would lower it, and the heap's own
+  overhead with it.

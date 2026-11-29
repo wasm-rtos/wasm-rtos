@@ -222,6 +222,7 @@ os_task_load_snapshot
 os_task_read_memory
 os_task_resume
 os_task_save_snapshot
+os_task_set_memory_limit
 os_task_set_priority
 os_task_spawn
 os_task_spawn_path
