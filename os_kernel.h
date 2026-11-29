@@ -263,6 +263,8 @@ struct OsTask
         OsMutexHandle mutex;
         OsSemaphoreHandle semaphore;
         OsEventGroupHandle event_group;
+        /* Whichever of them, to compare (os_select_waiter). */
+        const void* any;
     } wait_object;
     uint64_t wait_sequence;
     uint8_t* wait_queue_item;

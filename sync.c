@@ -26,17 +26,12 @@ static void os_timer_free(OsTimerHandle timer);
 static void os_timer_list_insert(OsTimerHandle timer);
 static void os_timer_list_remove(OsTimerHandle timer);
 static int os_timer_is_in_list(OsTimerHandle timer);
-static OsTaskHandle os_select_queue_waiter(
-    OsQueueHandle queue,
-    OsTaskWaitType wait_type
-);
+static OsTaskHandle os_select_waiter(OsTaskWaitType wait_type, const void* object);
 static OsStatus os_queue_deliver_to_waiting_receiver(
     OsTaskHandle task,
     const void* item
 );
 static void os_queue_fill_from_waiting_sender(OsQueueHandle queue);
-static OsTaskHandle os_select_mutex_waiter(OsMutexHandle mutex);
-static OsTaskHandle os_select_semaphore_waiter(OsSemaphoreHandle semaphore);
 static uint8_t os_event_group_condition_met(
     uint32_t current_bits,
     uint32_t bits_to_wait_for,
@@ -170,7 +165,7 @@ OsStatus os_queue_send(OsQueueHandle queue, const void* item)
         return OS_STATUS_QUEUE_NOT_FOUND;
     }
 
-    receiver = os_select_queue_waiter(queue, OS_TASK_WAIT_QUEUE_RECEIVE);
+    receiver = os_select_waiter(OS_TASK_WAIT_QUEUE_RECEIVE, queue);
     if (receiver != NULL)
     {
         status = os_queue_deliver_to_waiting_receiver(receiver, item);
@@ -588,7 +583,7 @@ OsStatus os_mutex_unlock(OsMutexHandle mutex)
         return OS_STATUS_NOT_OWNER;
     }
 
-    waiter = os_select_mutex_waiter(mutex);
+    waiter = os_select_waiter(OS_TASK_WAIT_MUTEX, mutex);
     mutex->owner = waiter;
     if (waiter != NULL)
     {
@@ -771,7 +766,7 @@ OsStatus os_semaphore_give(OsSemaphoreHandle semaphore)
         return OS_STATUS_SEMAPHORE_NOT_FOUND;
     }
 
-    waiter = os_select_semaphore_waiter(semaphore);
+    waiter = os_select_waiter(OS_TASK_WAIT_SEMAPHORE, semaphore);
     if (waiter != NULL)
     {
         os_complete_task_wait(waiter, OS_STATUS_OK, 0U);
@@ -1875,10 +1870,8 @@ void os_timer_delete_for_task(OsTaskHandle task)
     os_clock_rearm();
 }
 
-static OsTaskHandle os_select_queue_waiter(
-    OsQueueHandle queue,
-    OsTaskWaitType wait_type
-)
+/* The task to wake of those waiting so on object: the highest priority, then the one waiting longest. */
+static OsTaskHandle os_select_waiter(OsTaskWaitType wait_type, const void* object)
 {
     OsTaskHandle task = NULL;
     OsTaskHandle selected = NULL;
@@ -1887,7 +1880,7 @@ static OsTaskHandle os_select_queue_waiter(
     {
         if (task->state == OS_TASK_WAITING &&
             task->wait_type == wait_type &&
-            task->wait_object.queue == queue &&
+            task->wait_object.any == object &&
             (selected == NULL ||
              task->priority > selected->priority ||
              (task->priority == selected->priority &&
@@ -1949,7 +1942,7 @@ static void os_queue_fill_from_waiting_sender(OsQueueHandle queue)
         return;
     }
 
-    sender = os_select_queue_waiter(queue, OS_TASK_WAIT_QUEUE_SEND);
+    sender = os_select_waiter(OS_TASK_WAIT_QUEUE_SEND, queue);
     if (sender == NULL)
     {
         return;
@@ -1967,50 +1960,6 @@ static void os_queue_fill_from_waiting_sender(OsQueueHandle queue)
     queue->tail = (queue->tail + 1U) % queue->item_count;
     ++queue->count;
     os_complete_task_wait(sender, OS_STATUS_OK, 0U);
-}
-
-static OsTaskHandle os_select_mutex_waiter(OsMutexHandle mutex)
-{
-    OsTaskHandle task = NULL;
-    OsTaskHandle selected = NULL;
-
-    for (task = g_os.task_list; task != NULL; task = task->next)
-    {
-        if (task->state == OS_TASK_WAITING &&
-            task->wait_type == OS_TASK_WAIT_MUTEX &&
-            task->wait_object.mutex == mutex &&
-            (selected == NULL ||
-             task->priority > selected->priority ||
-             (task->priority == selected->priority &&
-              task->wait_sequence < selected->wait_sequence)))
-        {
-            selected = task;
-        }
-    }
-
-    return selected;
-}
-
-static OsTaskHandle os_select_semaphore_waiter(OsSemaphoreHandle semaphore)
-{
-    OsTaskHandle task = NULL;
-    OsTaskHandle selected = NULL;
-
-    for (task = g_os.task_list; task != NULL; task = task->next)
-    {
-        if (task->state == OS_TASK_WAITING &&
-            task->wait_type == OS_TASK_WAIT_SEMAPHORE &&
-            task->wait_object.semaphore == semaphore &&
-            (selected == NULL ||
-             task->priority > selected->priority ||
-             (task->priority == selected->priority &&
-              task->wait_sequence < selected->wait_sequence)))
-        {
-            selected = task;
-        }
-    }
-
-    return selected;
 }
 
 void os_recompute_task_priorities(void)
@@ -2069,7 +2018,7 @@ void os_release_task_mutexes(OsTaskHandle task)
     {
         if (mutex->owner == task)
         {
-            OsTaskHandle waiter = os_select_mutex_waiter(mutex);
+            OsTaskHandle waiter = os_select_waiter(OS_TASK_WAIT_MUTEX, mutex);
             mutex->owner = waiter;
             if (waiter != NULL)
             {
