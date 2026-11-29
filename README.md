@@ -6,18 +6,6 @@ ordinary `.wasm` files built from C, C++ or Arduino sketches; the same file
 runs on an ESP32, an STM32 and in the browser simulator at
 <https://wasm-rtos.github.io>.
 
-```c
-os_init();
-os_clock_port_set(&clock);                              /* the board's millisecond clock */
-os_task_create(&blink, blink_wasm, blink_size, NULL, "blink", 0, OS_TASK_PRIORITY_NORMAL);
-os_task_spawn_path(&shell, "/sd/apps/shell.wasm", argv, 2, OS_TASK_PRIORITY_NORMAL, 0);
-for (;;)
-{
-    os_clock_poll();
-    os_schedule();                                      /* runs the programs, a slice at a time */
-}
-```
-
 ## What makes it different
 
 - **Preemption without a timer interrupt.** Programs are interpreted by
@@ -73,11 +61,6 @@ for (;;)
   one, in wasm-rtos-dylink: every process gets its own copy of a library's
   data, as with ELF shared objects, and a linked task is saved and read
   back as any.
-- GPIO by pin name from the device profile, one owner per pin, edges from
-  interrupt handlers delivered to waiting programs.
-- Devices for programs besides pins: displays, input devices, I2C, SPI and
-  1-Wire buses, analog inputs and outputs, PWM, serial ports, pulse trains
-  and counters, each lent to one program at a time.
 - Snapshots: a program between two slices can be saved and continued in a
   new task, also on another device.
 - Deep sleep without losing work: the whole system (every program with what
@@ -138,29 +121,377 @@ interface no driver offers still loads, and those calls return
 `-WR_EUNSUPPORTED`. The limits of each device and drivers of your own are in
 its README and `hw/docs/porting.md`.
 
-## Programs
+## API
 
-Every call a program can make, by topic. Programs include
-[`include/wasm-rtos.h`](include/wasm-rtos.h) (C and C++); programs that
-use them, built and run in CI, are in
-[wasm-rtos-examples](https://github.com/wasm-rtos/wasm-rtos-examples). ABI
-1.x is frozen at 1.8: a program built for any 1.x runs on every 1.x
-kernel, older or newer. The rules behind the calls, for other languages
-and for checking a kernel, are [docs/abi.md](docs/abi.md).
+What firmware calls to run programs on the kernel (`os.h`, `fs.h`): its
+types, constants, structures and calls. `os.h` describes each call in
+detail, and also holds what only the kernel's own parts use.
 
-[Build and run](#build-and-run) ·
-[rules](#rules-every-call-follows) ·
-[time, sleeping, output, files](#time-sleeping-output-files) ·
-[waiting for several things](#waiting-for-several-things) ·
-[timers](#timers) ·
-[mutexes, semaphores, event groups, queues](#mutexes-semaphores-event-groups-queues) ·
-[processes](#processes) ·
-[pins](#pins) · [displays](#displays) · [input](#input) · [I2C](#i2c) ·
-[SPI](#spi) · [analog inputs](#analog-inputs) · [PWM](#pwm) ·
-[serial ports](#serial-ports) · [pulse trains](#pulse-trains) ·
-[1-Wire](#1-wire) · [counters](#counters) · [analog outputs](#analog-outputs) ·
-[metadata](#program-metadata) · [deep sleep](#when-the-device-sleeps) ·
-[errors](#errors)
+### Results and handles
+
+```c
+typedef HwStatus OsStatus;   /* OS_STATUS_OK is 0 */
+#define OS_STATUS_OK                    HW_STATUS_OK
+#define OS_STATUS_ERROR                 HW_STATUS_ERROR
+#define OS_STATUS_INVALID_ARGUMENT      HW_STATUS_INVALID_ARGUMENT
+#define OS_STATUS_OUT_OF_MEMORY         HW_STATUS_OUT_OF_MEMORY
+#define OS_STATUS_WASM_ERROR            HW_STATUS_WASM_ERROR         /* the program's: os_get_last_error_result */
+#define OS_STATUS_TASK_DEAD             HW_STATUS_TASK_DEAD
+#define OS_STATUS_TASK_NOT_FOUND        HW_STATUS_TASK_NOT_FOUND
+#define OS_STATUS_NO_READY_TASKS        HW_STATUS_NO_READY_TASKS     /* os_schedule: nothing to run now */
+#define OS_STATUS_BUFFER_TOO_SMALL      HW_STATUS_BUFFER_TOO_SMALL
+#define OS_STATUS_UNSUPPORTED           HW_STATUS_UNSUPPORTED
+#define OS_STATUS_OUT_OF_BOUNDS         HW_STATUS_OUT_OF_BOUNDS
+#define OS_STATUS_QUEUE_FULL            HW_STATUS_QUEUE_FULL
+#define OS_STATUS_QUEUE_EMPTY           HW_STATUS_QUEUE_EMPTY
+#define OS_STATUS_TIMEOUT               HW_STATUS_TIMEOUT
+#define OS_STATUS_BUSY                  HW_STATUS_BUSY
+#define OS_STATUS_LIMIT_REACHED         HW_STATUS_LIMIT_REACHED
+#define OS_STATUS_FILE_NOT_FOUND        HW_STATUS_FILE_NOT_FOUND
+#define OS_STATUS_READ_ONLY             HW_STATUS_READ_ONLY
+
+typedef struct OsTask* OsTaskHandle;
+typedef struct OsQueue* OsQueueHandle;
+#define OS_WAIT_FOREVER UINT32_MAX
+
+typedef enum OsValueType
+{
+    OS_VALUE_TYPE_I32 = 1,
+    OS_VALUE_TYPE_I64 = 2,
+    OS_VALUE_TYPE_F32 = 3,
+    OS_VALUE_TYPE_F64 = 4
+} OsValueType;
+typedef struct OsValue
+{
+    OsValueType type;
+    union OsValueData
+    {
+        uint32_t i32;
+        uint64_t i64;
+        float f32;
+        double f64;
+    } value;
+} OsValue;
+```
+
+### Start, time and output
+
+```c
+OsStatus os_init(void);
+void     os_shutdown(void);
+OsStatus os_schedule(void);   /* run the programs, a slice at a time */
+
+/* The board's millisecond clock; arm_wakeup and cancel_wakeup, both or neither, let the board sleep until due. */
+typedef uint32_t (*OsClockNowMsFunction)(void* context);
+typedef void (*OsClockArmWakeupFunction)(void* context, uint32_t delay_ms);
+typedef void (*OsClockCancelWakeupFunction)(void* context);
+typedef struct OsClockPort
+{
+    OsClockNowMsFunction now_ms;
+    OsClockArmWakeupFunction arm_wakeup;
+    OsClockCancelWakeupFunction cancel_wakeup;
+    void* context;
+} OsClockPort;
+OsStatus os_clock_port_set(const OsClockPort* port);
+OsStatus os_clock_poll(void);     /* the clock moved: due timers and wakeups */
+OsStatus os_clock_wakeup(void);   /* the wakeup armed fired */
+void     os_tick(uint32_t milliseconds);   /* or drive time yourself */
+uint32_t os_get_tick_ms(void);
+uint32_t os_get_next_wakeup_ms(void);      /* OS_WAIT_FOREVER: nothing due */
+
+/* Where programs' stdout and stderr go: write gets the task that wrote, for a log per program. */
+typedef struct OsOutputPort
+{
+    void* context;
+    void (*write)(void* context, uint32_t task_id, uint32_t fd, const void* data, uint32_t size);
+} OsOutputPort;
+OsStatus os_output_port_set(const OsOutputPort* port);   /* NULL: the C library's stdout and stderr */
+```
+
+### Tasks and processes
+
+```c
+typedef enum OsTaskPriority
+{
+    OS_TASK_PRIORITY_IDLE = 0,
+    OS_TASK_PRIORITY_LOW = 1,
+    OS_TASK_PRIORITY_NORMAL = 5,
+    OS_TASK_PRIORITY_HIGH = 10,
+    OS_TASK_PRIORITY_REALTIME = 20
+} OsTaskPriority;
+typedef enum OsTaskState
+{
+    OS_TASK_READY = 0,
+    OS_TASK_RUNNING,
+    OS_TASK_WAITING,
+    OS_TASK_SUSPENDED,
+    OS_TASK_DEAD
+} OsTaskState;
+typedef enum OsTaskExitReason
+{
+    OS_TASK_EXIT_NONE = 0,
+    OS_TASK_EXIT_RETURNED,
+    OS_TASK_EXIT_EXPLICIT,
+    OS_TASK_EXIT_DELETED,
+    OS_TASK_EXIT_WASM_ERROR
+} OsTaskExitReason;
+
+/* A task of the bytes, which the host keeps; entry NULL: _start, app_main or main; stack_size 0: the program's. */
+OsStatus os_task_create(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
+                        const char* entry_function_name, const char* task_name, uint32_t stack_size,
+                        uint32_t priority);
+OsStatus os_task_create_with_args(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
+                                  const char* entry_function_name, OsValue* entry_args, uint32_t entry_arg_count,
+                                  const char* task_name, uint32_t stack_size, uint32_t priority);
+/* A process, with arguments: from bytes, or from a file (its processes share one program). */
+OsStatus os_task_spawn(OsTaskHandle* out_task, const uint8_t* wasm_bytes, uint32_t wasm_size,
+                       const char* const* argv, uint32_t argc, uint32_t priority, uint32_t stack_size);
+OsStatus os_task_spawn_path(OsTaskHandle* out_task, const char* path, const char* const* argv, uint32_t argc,
+                            uint32_t priority, uint32_t stack_size);
+OsStatus os_task_delete(OsTaskHandle task);
+
+OsStatus os_task_suspend(OsTaskHandle task);
+OsStatus os_task_resume(OsTaskHandle task);
+OsStatus os_task_abort_wait(OsTaskHandle task);   /* its wait ends with -WR_EABORTED */
+OsStatus os_task_set_priority(OsTaskHandle task, uint32_t priority);
+uint32_t os_task_get_priority(OsTaskHandle task);        /* raised while it holds a mutex a higher one waits for */
+uint32_t os_task_get_base_priority(OsTaskHandle task);
+
+OsTaskState      os_task_get_state(OsTaskHandle task);
+OsTaskExitReason os_task_get_exit_reason(OsTaskHandle task);
+uint32_t         os_task_get_exit_code(OsTaskHandle task);
+OsStatus         os_task_get_return_value(OsTaskHandle task, OsValue* out_value);
+uint32_t         os_task_get_return_value_count(OsTaskHandle task);
+OsStatus         os_task_get_return_values(OsTaskHandle task, OsValue* out_values, uint32_t max_values,
+                                           uint32_t* out_value_count);
+
+uint32_t     os_task_get_id(OsTaskHandle task);
+OsTaskHandle os_task_find_by_id(uint32_t task_id);
+uint32_t     os_task_get_id_list(uint32_t* out_task_ids, uint32_t max_task_ids);
+uint32_t     os_task_get_parent_id(OsTaskHandle task);
+const char*  os_task_get_name(OsTaskHandle task);
+const char*  os_task_get_app_name(OsTaskHandle task);   /* from the program's metadata, else its task name */
+uint32_t     os_get_task_count(void);
+
+/* The program's memory, by its addresses. */
+OsStatus os_task_read_memory(OsTaskHandle task, uint32_t wasm_address, uint8_t* out_buffer, uint32_t byte_count);
+OsStatus os_task_write_memory(OsTaskHandle task, uint32_t wasm_address, const uint8_t* buffer, uint32_t byte_count);
+```
+
+### Queues
+
+Programs share queues, mutexes, semaphores, event groups and timers among
+themselves ([the program interface](#program-interface)); the host passes
+data to and from programs through queues.
+
+```c
+OsStatus os_queue_create(OsQueueHandle* out_queue, uint32_t item_size, uint32_t item_count);
+void     os_queue_delete(OsQueueHandle queue);
+OsStatus os_queue_set_name(OsQueueHandle queue, const char* name);   /* programs open it by this name */
+OsStatus os_queue_send(OsQueueHandle queue, const void* item);       /* OS_STATUS_QUEUE_FULL */
+OsStatus os_queue_receive(OsQueueHandle queue, void* out_item);      /* OS_STATUS_QUEUE_EMPTY */
+OsStatus os_queue_receive_wait(OsQueueHandle queue, void* out_item, uint32_t timeout_ms);   /* from a task */
+uint32_t os_queue_get_count(OsQueueHandle queue);
+```
+
+### Host functions for programs
+
+A program imports a function the board gives it by module and name;
+arguments arrive in 32-bit slots, a pointer into the program's memory as
+its address.
+
+```c
+typedef WmHostFunction OsHostImportFunction;
+/* signature: the result's letter or v for none, then the parameters': "i(iI*)" is
+ * i32 f(i32, i64, address); i i32, I i64, f f32, F f64, * an address in the program's memory */
+OsStatus os_host_import_register(const char* module_name, const char* import_name, const char* signature,
+                                 OsHostImportFunction function);
+void     os_host_import_clear_all(void);
+
+/* Writing one:
+ *   OS_HOST_FUNCTION(name)                  declares it
+ *   OS_HOST_RETURNS(type)                   first in it: its result slot, raw_return
+ *   OS_HOST_ARG(type, name)                 the next argument
+ *   OS_HOST_RETURN(value)                   sets the result and returns
+ *   OS_HOST_CHECK_ADDR(address, length)     a range outside the program's memory traps
+ *   OS_HOST_LOAD32(address), _LOAD64        a value of the program's memory
+ *   OS_HOST_STORE8(address, value), _STORE32, _STORE64
+ *   OS_HOST_COPY_FROM(address, out, length), OS_HOST_COPY_TO(address, data, length) */
+```
+
+### Files
+
+Read-only, by path: a driver of the board's own, or a tar image served in
+place (a program in flash runs without a copy).
+
+```c
+typedef struct OsFsDriver
+{
+    OsStatus (*stat)(void* context, const char* path, OsFsStat* out_stat);
+    OsStatus (*open)(void* context, const char* path, void** out_handle);
+    OsStatus (*read)(void* context, void* handle, uint64_t offset, void* buffer, uint32_t length,
+                     uint32_t* out_read);
+    void (*close)(void* context, void* handle);
+    OsStatus (*read_dir)(void* context, const char* path, uint32_t index, OsFsDirEntry* out_entry);
+    const uint8_t* (*map)(void* context, void* handle, uint64_t* out_size);   /* optional: in addressable memory */
+} OsFsDriver;
+OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context);   /* "/sd", "/apps" */
+OsStatus os_fs_unmount(const char* path);
+
+typedef struct OsFsTar
+{
+    const uint8_t* image;
+    uint32_t size;
+} OsFsTar;
+OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size);
+extern const OsFsDriver os_fs_tar_driver;
+```
+
+### Memory larger than RAM
+
+A page store is storage for programs' memory in frames (4 KiB by
+default): an SD card, SPI RAM, FRAM, flash. Memory is promised only as far
+as every frame could have a slot.
+
+```c
+typedef struct OsPageStore
+{
+    void* context;
+    uint32_t slots;
+    uint32_t ram_frames;   /* frames kept in RAM; 0: as many as the heap holds */
+    OsStatus (*write)(void* context, uint32_t slot, const void* frame);
+    OsStatus (*read)(void* context, uint32_t slot, void* frame);
+    OsStatus (*read_start)(void* context, uint32_t slot, void* frame);          /* optional: in the background */
+    OsStatus (*finish)(void* context, uint32_t slot);
+    OsStatus (*write_start)(void* context, uint32_t slot, const void* frame);
+    void* ram;                                                                 /* optional: a region for frames */
+    void (*drop)(void* context, uint32_t slot);                                /* optional */
+} OsPageStore;
+OsStatus os_page_store_set(const OsPageStore* store);                        /* the first, with the RAM budget */
+OsStatus os_page_store_add(const OsPageStore* store, uint32_t priority);     /* more: the highest with room first */
+OsStatus os_page_store_priority(const OsPageStore* store, uint32_t priority);
+OsStatus os_page_store_remove(const OsPageStore* store);   /* its frames go elsewhere; OS_STATUS_BUSY without room */
+OsStatus os_page_store_lost(const OsPageStore* store);     /* gone (a card pulled out): its programs end */
+OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);   /* a store in RAM */
+uint32_t os_page_ram_bytes(const OsPageStore* store);       /* the RAM its frames take */
+void     os_page_read_done(uint32_t slot, OsStatus status);    /* a read_start ended */
+void     os_page_write_done(uint32_t slot, OsStatus status);   /* a write_start ended */
+
+typedef struct OsPageStats
+{
+    uint32_t reserved_frames; /* frames promised to programs */
+    uint32_t limit_frames;    /* how many can be promised: the slots */
+    uint32_t ram_frames;      /* frames in RAM */
+    uint32_t stored_frames;   /* slots in use (a frame in RAM may keep one, holding a copy) */
+    uint32_t stores;          /* frames written to the store so far */
+    uint32_t loads;           /* frames read back so far */
+} OsPageStats;
+typedef struct OsPageStoreStats
+{
+    uint32_t priority;
+    uint32_t slots;
+    uint32_t used_slots;
+    uint32_t stores;
+    uint32_t loads;
+} OsPageStoreStats;
+OsStatus os_page_get_stats(OsPageStats* out_stats);
+OsStatus os_page_get_store_stats(const OsPageStore* store, OsPageStoreStats* out_stats);
+
+/* A whole program out of RAM while it waits, and back when it runs. */
+OsStatus os_task_swap_out(OsTaskHandle task);
+OsStatus os_task_swap_in(OsTaskHandle task);
+uint8_t  os_task_is_swapped(OsTaskHandle task);
+```
+
+### Code in flash
+
+A code store keeps programs' decoded code in storage the processor reads
+(flash, PSRAM), written while nothing runs; programs then run their code
+from there with no RAM for it.
+
+```c
+typedef struct OsCodeStore
+{
+    void* context;
+    const uint8_t* base;   /* where the processor reads it */
+    uint32_t size;
+    uint32_t erase_size;
+    OsStatus (*erase)(void* context, uint32_t offset, uint32_t size);
+    OsStatus (*write)(void* context, uint32_t offset, const void* data, uint32_t size);
+} OsCodeStore;
+typedef struct OsCodeStoreStats
+{
+    uint32_t priority;
+    uint32_t size;
+    uint32_t used;   /* bytes of images and their headers */
+    uint32_t images; /* images in it, of this firmware or an older one */
+    uint32_t mapped; /* programs mapped from it since the store was added */
+} OsCodeStoreStats;
+OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority);
+OsStatus os_code_store_priority(const OsCodeStore* store, uint32_t priority);
+OsStatus os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out_stats);
+```
+
+### Snapshots and deep sleep
+
+```c
+/* A task between two slices, saved and read into a new task of the same module, also on another device. */
+OsStatus os_task_get_snapshot_size(OsTaskHandle task, uint32_t* out_size);
+OsStatus os_task_save_snapshot(OsTaskHandle task, uint8_t* buffer, uint32_t buffer_size, uint32_t* out_size);
+OsStatus os_task_load_snapshot(OsTaskHandle task, const uint8_t* buffer, uint32_t buffer_size);
+
+/* The whole system, before the board loses its RAM in deep sleep, and back at start. */
+typedef OsStatus (*OsSnapshotWrite)(void* context, const void* data, uint32_t size);
+typedef OsStatus (*OsSnapshotRead)(void* context, void* data, uint32_t size);
+typedef OsStatus (*OsModuleFind)(void* context, const char* task_name, const uint8_t** out_bytes,
+                                 uint32_t* out_size);   /* the bytes a task was made from */
+OsStatus os_system_save(OsSnapshotWrite write, void* context);
+OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, void* find_context,
+                           uint32_t slept_ms);
+```
+
+### Measuring and errors
+
+```c
+typedef struct OsTaskMemoryUsage
+{
+    uint32_t stack_bytes;            /* interpreter value stack */
+    uint32_t stack_peak_bytes;       /* the most of it the task has used, also after it ends */
+    uint32_t linear_memory_bytes;    /* the program's linear memory, with spare room from memory.grow */
+    uint32_t resident_memory_bytes;  /* the part of it in RAM now: all of it, or the pages touched when paged */
+    uint32_t stored_memory_bytes;    /* the part of it only a page store holds */
+    uint32_t block_memory_bytes;     /* with a page store: all of it while it is one block, reached at full speed; else 0 */
+    uint32_t code_bytes;             /* its module's predecoded code made so far (a cache tasks share, not in interpreter_bytes) */
+    uint32_t interpreter_bytes;      /* all interpreter allocations, see above */
+    uint32_t interpreter_peak_bytes; /* the most interpreter_bytes has been */
+    uint32_t image_bytes;            /* kernel copy of the module; 0 when it runs in place or the host owns it */
+    uint32_t swap_bytes;             /* size of its state in the page store while swapped out, else 0 */
+    uint32_t kernel_bytes;           /* task control block */
+    uint32_t total_bytes;
+} OsTaskMemoryUsage;
+OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage);
+OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes);   /* of its memory and tables; 0: none */
+uint64_t os_task_get_fuel_used(OsTaskHandle task);   /* WebAssembly instructions: the same on every device */
+
+/* Why the last call failed, or how a task ended. */
+OsStatus    os_get_last_error_status(void);
+const char* os_get_last_error_phase(void);    /* "parse_module", "call", "swap_in"... */
+const char* os_get_last_error_result(void);   /* the interpreter's error, "trap: ..." */
+const char* os_get_last_error_task_name(void);
+const char* os_task_get_error(OsTaskHandle task);
+```
+
+## Program interface
+
+What a program calls of the operating system, for C and C++ in
+[`include/wasm-rtos.h`](include/wasm-rtos.h); its devices (pins, displays,
+buses and the rest) are the device library's, in
+[wasm-rtos-hw](https://github.com/wasm-rtos/wasm-rtos-hw#program-interface).
+ABI 1.x is frozen at 1.8: a program built for any 1.x runs on every 1.x
+kernel, older or newer. The rules behind the calls, for other languages and
+for checking a kernel, are [docs/abi.md](docs/abi.md); programs that use
+them, built and run in CI, are in
+[wasm-rtos-examples](https://github.com/wasm-rtos/wasm-rtos-examples).
 
 ### Build and run
 
@@ -178,7 +509,6 @@ firmware, from flash, from an SD card, or started by another program
 ([processes](#processes)).
 
 ### Rules every call follows
-
 - **Results.** Every `wr_` call returns an `int32_t`: zero or a value on
   success, a negative error otherwise (`-WR_ETIMEOUT`, `-WR_EINUSE`...,
   see [Errors](#errors)). A bad argument never crashes the program or the
@@ -189,15 +519,9 @@ firmware, from flash, from an SD card, or started by another program
 - **Waiting.** A call that waits takes a timeout in milliseconds;
   `WR_WAIT_FOREVER` waits as long as it takes and 0 does not wait. Only the
   calling program waits: the others run meanwhile.
-- **Devices by name.** A program asks for `"led"`, `"i2c0"` or `"main"`,
-  as the board names its devices, never for a pin number, so it runs on
-  every board that has the device. A name the board does not have is
-  `-WR_ENOTFOUND`; a kind of device it has none of is `-WR_EUNSUPPORTED`.
-- **One owner.** A pin, a display, a serial port has one program at a time;
-  another one asking gets `-WR_EINUSE`. Closing gives it back.
-- **Strings** are a pointer and a length. Calls taking a name have a
-  `_cstr` (or `_open`) form for a NUL-terminated string:
-  `wr_gpio_open_cstr("led", flags)`.
+
+- **Strings** are a pointer and a length. Calls taking a name have an
+  `_open` form for a NUL-terminated string: `wr_queue_open("readings", size, capacity)`.
 - **Newer calls on older kernels.** A program built with a newer 1.x header
   loads everywhere; a call the kernel does not have returns
   `-WR_EUNSUPPORTED`, so a program checks instead of failing to load.
@@ -227,8 +551,8 @@ Example: [`wait.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/pr
 #define WR_WAIT_FOREVER 0xFFFFFFFFu
 
 /* The index of the first ready handle: a queue with an item, a semaphore that can be taken, an event
- * group with a bit set, an expired timer, an ended child, a watched pin that had an edge, an input
- * device with events, a serial port with bytes, a counter outside its window. Takes nothing. */
+ * group with a bit set, an expired timer, an ended child, and the devices' handles (wasm-rtos-hw).
+ * Takes nothing. */
 int32_t wr_wait_any(const int32_t* handles, uint32_t count, uint32_t timeout_ms);
 int32_t wr_close(int32_t handle);   /* every handle closes when the program ends */
 ```
@@ -315,369 +639,6 @@ int32_t wr_self(void);     /* this program's process id */
 int32_t wr_parent(void);   /* the parent's, 0 for none */
 ```
 
-### Pins
-
-Example: [`pins.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/pins.c).
-
-Levels are as the program sees them: on a pin wired active-low, 1 still
-means "on". Closing gives the pin back as an input.
-
-```c
-#define WR_GPIO_OUTPUT     0x01u  /* an output; without it an input */
-#define WR_GPIO_PULL_UP    0x02u
-#define WR_GPIO_PULL_DOWN  0x04u
-#define WR_GPIO_OPEN_DRAIN 0x08u  /* outputs only */
-#define WR_GPIO_ACTIVE_LOW 0x10u  /* the program's 1 is the pin's low */
-#define WR_GPIO_INIT_HIGH  0x20u  /* an output starts at 1 */
-#define WR_GPIO_RISING     0x01u  /* gpio-watch edges, as the program sees levels */
-#define WR_GPIO_FALLING    0x02u
-
-int32_t wr_gpio_open(const char* name, uint32_t name_length, uint32_t flags);
-#define wr_gpio_open_cstr(name, flags) wr_gpio_open((name), wr_strlen(name), (flags))
-int32_t wr_gpio_set(int32_t pin, uint32_t level);
-int32_t wr_gpio_get(int32_t pin);                         /* 0 or 1, outputs too */
-int32_t wr_gpio_set_mode(int32_t pin, uint32_t flags);    /* for pins that turn around */
-int32_t wr_gpio_watch(int32_t pin, uint32_t edges);       /* then ready for wr_wait_any; 0 stops */
-int32_t wr_gpio_events(int32_t pin);                      /* edges since the last call, and resets that */
-```
-
-### Displays
-
-Example: [`display.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/display.c).
-
-A program draws by rectangles, so it never needs a whole frame in memory.
-The kernel does not convert pixels: write a format the display accepts, at
-best its own.
-
-```c
-#define WR_DISPLAY_WIDTH      1u
-#define WR_DISPLAY_HEIGHT     2u
-#define WR_DISPLAY_SHAPE      3u  /* WR_DISPLAY_RECTANGLE or WR_DISPLAY_ROUND */
-#define WR_DISPLAY_FORMAT     4u  /* the panel's own format, the fastest to write */
-#define WR_DISPLAY_FORMATS    5u  /* WR_DISPLAY_FORMAT_BIT of every format display-write accepts */
-#define WR_DISPLAY_DPI        6u  /* pixels per inch, 0 when unknown */
-#define WR_DISPLAY_BRIGHTNESS 7u  /* 0-255; -WR_EUNSUPPORTED without brightness control */
-#define WR_DISPLAY_RECTANGLE  0u
-#define WR_DISPLAY_ROUND      1u  /* a circle inscribed in width x height */
-#define WR_PIXEL_MONO1    1u      /* 1 bit a pixel, 1 = lit, rows of whole bytes, leftmost pixel in the top bit */
-#define WR_PIXEL_RGB565   2u      /* uint16_t, red in the top 5 bits */
-#define WR_PIXEL_XRGB8888 3u      /* uint32_t 0x00RRGGBB */
-#define WR_DISPLAY_FORMAT_BIT(format) (1u << (format))
-
-int32_t wr_display_open(const char* name, uint32_t name_length, uint32_t flags);   /* flags 0; "main" */
-#define wr_display_open_cstr(name) wr_display_open((name), wr_strlen(name), 0)
-int32_t wr_display_get(int32_t display, uint32_t property);
-int32_t wr_display_write(int32_t display, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
-                         uint32_t format, const void* pixels, uint32_t length);   /* length: exactly its bytes */
-int32_t wr_display_fill(int32_t display, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
-                        uint32_t format, uint32_t color);
-int32_t wr_display_flush(int32_t display);   /* what was written shows no later than this */
-int32_t wr_display_set_brightness(int32_t display, uint32_t level);
-```
-
-### Input
-
-Example: [`input.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/input.c).
-
-Long presses and repeats come from the kernel with the board's timings,
-so they feel the same in every program. Turns not read yet add up into one
-event.
-
-```c
-#define WR_INPUT_KIND           1u  /* WR_INPUT_BUTTONS ... WR_INPUT_KEYBOARD */
-#define WR_INPUT_WIDTH          2u  /* touch: x runs 0..width-1 */
-#define WR_INPUT_HEIGHT         3u
-#define WR_INPUT_STEPS_PER_TURN 4u  /* rotary: detents in a full turn, 0 when unknown */
-#define WR_INPUT_BUTTONS  1u
-#define WR_INPUT_ROTARY   2u
-#define WR_INPUT_TOUCH    3u
-#define WR_INPUT_KEYBOARD 4u
-
-typedef struct wr_input_event   /* 16 bytes, little-endian */
-{
-    uint8_t type;      /* WR_EVENT_KEY ... WR_EVENT_DROPPED */
-    uint8_t reserved;
-    uint16_t code;     /* key: Linux key code; rotate: REL_* axis; touch: contact */
-    int32_t value;     /* see the event types */
-    uint16_t x;        /* touch position */
-    uint16_t y;
-    uint32_t time_ms;  /* kernel time, low 32 bits, when it happened */
-} wr_input_event;
-
-#define WR_EVENT_KEY     1u  /* value: WR_KEY_RELEASED, _PRESSED, _REPEATED or _LONG_PRESS */
-#define WR_EVENT_ROTATE  2u  /* value: detents, positive clockwise */
-#define WR_EVENT_TOUCH   3u  /* value: WR_TOUCH_UP, _DOWN or _MOVE; x, y */
-#define WR_EVENT_TEXT    4u  /* value: a Unicode code point the keyboard typed */
-#define WR_EVENT_DROPPED 5u  /* value: events lost before the ones that follow */
-#define WR_KEY_RELEASED   0
-#define WR_KEY_PRESSED    1
-#define WR_KEY_REPEATED   2
-#define WR_KEY_LONG_PRESS 3
-#define WR_TOUCH_UP   0
-#define WR_TOUCH_DOWN 1
-#define WR_TOUCH_MOVE 2
-/* Codes are the Linux input codes; the header names some: WR_KEY_ESC, _ENTER, _UP, _DOWN, _LEFT, _RIGHT,
- * _HOME, _POWER, _MENU, _BACK, _SELECT, WR_BTN_0, WR_REL_DIAL (a bezel), WR_REL_WHEEL, WR_REL_HWHEEL. */
-
-int32_t wr_input_open(const char* name, uint32_t name_length, uint32_t flags);   /* flags 0 */
-#define wr_input_open_cstr(name) wr_input_open((name), wr_strlen(name), 0)
-int32_t wr_input_get(int32_t device, uint32_t property);
-int32_t wr_input_read(int32_t device, wr_input_event* events, uint32_t max_events);   /* how many; 0: none */
-```
-
-### I2C
-
-Example: [`i2c.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/i2c.c).
-
-Programs share a bus, one program per address. Only the calling program
-waits for a transaction.
-
-```c
-#define WR_I2C_WRITE 1u
-#define WR_I2C_READ  2u
-typedef struct wr_i2c_op   /* 12 bytes; a repeated start between a write and a read, a stop at the end */
-{
-    uint32_t kind;
-    void* data;
-    uint32_t length;
-} wr_i2c_op;
-
-int32_t wr_i2c_open(const char* bus, uint32_t bus_length, uint32_t address, uint32_t flags);   /* 7-bit; flags 0 */
-#define wr_i2c_open_cstr(bus, address) wr_i2c_open((bus), wr_strlen(bus), (address), 0)
-int32_t wr_i2c_transaction(int32_t device, const wr_i2c_op* ops, uint32_t count);   /* up to 16; none: anyone there? */
-int32_t wr_i2c_write(int32_t device, const void* data, uint32_t length);
-int32_t wr_i2c_read(int32_t device, void* data, uint32_t length);
-int32_t wr_i2c_write_read(int32_t device, const void* out, uint32_t out_length, void* in, uint32_t in_length);
-/* -WR_ENACK: no device, or a byte refused; -WR_EBUS; -WR_ETIMEOUT */
-```
-
-### SPI
-
-Example: [`spi.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/spi.c).
-
-With a chip select pin's name the kernel drives it and programs share the
-bus; with `""` the program takes the whole bus and drives chip select
-itself through [pins](#pins). Data/command and reset lines are pins.
-
-```c
-#define WR_SPI_WRITE    1u
-#define WR_SPI_READ     2u   /* sends zeros */
-#define WR_SPI_TRANSFER 3u   /* sends write and receives into read at once (may be the same buffer) */
-#define WR_SPI_DELAY_US 4u   /* waits length microseconds, chip select held */
-typedef struct wr_spi_op     /* 16 bytes */
-{
-    uint32_t kind;
-    const void* write;
-    void* read;
-    uint32_t length;
-} wr_spi_op;
-#define WR_SPI_CPHA      0x01u
-#define WR_SPI_CPOL      0x02u
-#define WR_SPI_LSB_FIRST 0x04u
-#define WR_SPI_MODE_0 0u
-#define WR_SPI_MODE_1 WR_SPI_CPHA
-#define WR_SPI_MODE_2 WR_SPI_CPOL
-#define WR_SPI_MODE_3 (WR_SPI_CPOL | WR_SPI_CPHA)
-
-int32_t wr_spi_open(const char* bus, uint32_t bus_length, const char* cs, uint32_t cs_length,
-                    uint32_t mode, uint32_t frequency_hz);   /* 0 Hz, or above the bus's: its fastest */
-#define wr_spi_open_cstr(bus, cs, mode, frequency_hz) \
-    wr_spi_open((bus), wr_strlen(bus), (cs), wr_strlen(cs), (mode), (frequency_hz))
-int32_t wr_spi_transaction(int32_t device, const wr_spi_op* ops, uint32_t count);   /* 1 to 16 */
-int32_t wr_spi_write(int32_t device, const void* data, uint32_t length);
-int32_t wr_spi_transfer(int32_t device, const void* out, void* in, uint32_t length);
-```
-
-### Analog inputs
-
-Example: [`analog.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/analog.c).
-
-Reading changes nothing, so programs share a channel.
-
-```c
-#define WR_ADC_RESOLUTION    1u  /* bits of a raw value */
-#define WR_ADC_MAX           2u  /* the largest raw value */
-#define WR_ADC_FULL_SCALE_MV 3u  /* the voltage of the largest raw value */
-
-int32_t wr_adc_open(const char* name, uint32_t name_length, uint32_t flags);   /* flags 0 */
-#define wr_adc_open_cstr(name) wr_adc_open((name), wr_strlen(name), 0)
-int32_t wr_adc_read(int32_t channel);      /* raw */
-int32_t wr_adc_read_mv(int32_t channel);   /* millivolts, calibrated where the board can */
-int32_t wr_adc_get(int32_t channel, uint32_t property);
-```
-
-### PWM
-
-Example: [`pwm.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/pwm.c).
-
-```c
-#define WR_PWM_DUTY_MAX   65535u  /* duty runs from 0 (off) to this (fully on) on every chip */
-#define WR_PWM_ACTIVE_LOW 0x01u   /* pwm-open: "on" is the pin's low */
-#define WR_PWM_FREQUENCY  1u      /* pwm-get: the frequency the hardware runs at */
-#define WR_PWM_DUTY       2u      /* pwm-get: the duty last set */
-
-int32_t wr_pwm_open(const char* name, uint32_t name_length, uint32_t frequency_hz, uint32_t flags);   /* starts off */
-#define wr_pwm_open_cstr(name, frequency_hz, flags) wr_pwm_open((name), wr_strlen(name), (frequency_hz), (flags))
-int32_t wr_pwm_set_duty(int32_t output, uint32_t duty);
-int32_t wr_pwm_set_frequency(int32_t output, uint32_t frequency_hz);
-int32_t wr_pwm_get(int32_t output, uint32_t property);
-/* -WR_ELIMIT: no free channel */
-```
-
-### Serial ports
-
-Example: [`uart.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/uart.c).
-
-The port is ready for `wr_wait_any` while received bytes wait (the kernel
-keeps 256; more are dropped and counted).
-
-```c
-/* uart-open format; 0 is 8 data bits, no parity, 1 stop bit. */
-#define WR_UART_PARITY_EVEN  0x01u
-#define WR_UART_PARITY_ODD   0x02u
-#define WR_UART_STOP_2       0x04u
-#define WR_UART_DATA_7       0x08u
-#define WR_UART_FLOW_RTS_CTS 0x10u
-#define WR_UART_BAUD      1u  /* uart-get: the speed the port runs at */
-#define WR_UART_AVAILABLE 2u  /* received bytes waiting to be read */
-#define WR_UART_ERRORS    3u  /* frame, parity and overrun errors and lost bytes since the last ask */
-
-int32_t wr_uart_open(const char* name, uint32_t name_length, uint32_t baud, uint32_t format);
-#define wr_uart_open_cstr(name, baud, format) wr_uart_open((name), wr_strlen(name), (baud), (format))
-int32_t wr_uart_read(int32_t port, void* buffer, uint32_t max);          /* what has arrived; 0: nothing yet */
-int32_t wr_uart_write(int32_t port, const void* data, uint32_t length);  /* what fits: how many */
-int32_t wr_uart_wait_writable(int32_t port, uint32_t timeout_ms);        /* until there is room again */
-int32_t wr_uart_write_all(int32_t port, const void* data, uint32_t length, uint32_t timeout_ms);
-int32_t wr_uart_get(int32_t port, uint32_t property);
-```
-
-### Pulse trains
-
-Example: [`pulse.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/pulse.c).
-
-Addressable LEDs, infrared remotes, echo sensors: timing finer than a
-program keeps, by hardware made for it. Item arrays must be 4-byte aligned.
-
-```c
-#define WR_PULSE_HIGH       0x80000000u   /* an item: the level, and nanoseconds in the low 31 bits */
-#define WR_PULSE_TIME_MASK  0x7FFFFFFFu
-#define WR_PULSE_RECEIVE    0x01u         /* pulse-open: capture; otherwise send */
-#define WR_PULSE_IDLE_HIGH  0x02u         /* pulse-open: the level between trains */
-#define WR_PULSE_RESOLUTION 1u            /* pulse-get: nanoseconds of one hardware tick */
-#define WR_PULSE_ITEM(high, ns) ((uint32_t)((high) ? WR_PULSE_HIGH : 0u) | ((uint32_t)(ns) & WR_PULSE_TIME_MASK))
-
-int32_t wr_pulse_open(const char* name, uint32_t name_length, uint32_t flags);
-#define wr_pulse_open_cstr(name, flags) wr_pulse_open((name), wr_strlen(name), (flags))
-int32_t wr_pulse_send(int32_t channel, const uint32_t* items, uint32_t count, uint32_t carrier_hz);
-int32_t wr_pulse_send_bits(int32_t channel, const void* data, uint32_t length, uint32_t zero_high_ns,
-                           uint32_t zero_low_ns, uint32_t one_high_ns, uint32_t one_low_ns);   /* MSB first */
-int32_t wr_pulse_receive(int32_t channel, uint32_t* items, uint32_t max, uint32_t idle_ns,
-                         uint32_t timeout_ms);   /* how many; -WR_ETIMEOUT when no edge comes */
-int32_t wr_pulse_get(int32_t channel, uint32_t property);
-
-/* WS2812 and alike: 3 bytes per LED in green, red, blue order. */
-int32_t wr_ws2812_show(int32_t channel, const uint8_t* grb, uint32_t length);
-/* Infrared, NEC: */
-#define WR_NEC_ITEMS 67u
-#define WR_NEC_CARRIER_HZ 38000u
-void    wr_nec_encode(uint8_t address, uint8_t command, uint32_t items[WR_NEC_ITEMS]);
-int32_t wr_nec_decode(const uint32_t* items, uint32_t count, uint8_t* address, uint8_t* command);   /* -1: not one */
-```
-
-### 1-Wire
-
-Example: [`onewire.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/onewire.c).
-
-With a ROM code programs share the bus and the kernel sends the reset and
-match ROM before each transaction; with the whole bus the program sends
-them itself (as Arduino's OneWire library does).
-
-```c
-#define WR_ONEWIRE_WRITE      1u   /* bytes, least significant bit first */
-#define WR_ONEWIRE_READ       2u
-#define WR_ONEWIRE_WRITE_BITS 3u   /* length single bits, packed least significant first */
-#define WR_ONEWIRE_READ_BITS  4u
-#define WR_ONEWIRE_POWER      5u   /* right after a write: a strong pull-up for length ms */
-#define WR_ONEWIRE_RESET      6u   /* the whole bus only */
-typedef struct wr_onewire_op       /* 12 bytes */
-{
-    uint32_t kind;
-    void* data;
-    uint32_t length;
-} wr_onewire_op;
-#define WR_ONEWIRE_WHOLE_BUS 0u    /* onewire-open rom: the whole bus, no other program on it */
-#define WR_ONEWIRE_ALARM     0x01u /* onewire-search: only devices in alarm */
-typedef struct wr_onewire_search_state   /* zero it to start; 16 bytes */
-{
-    uint64_t rom;          /* the ROM found last: family code in the low byte */
-    uint32_t discrepancy;
-    uint32_t done;
-} wr_onewire_search_state;
-
-int32_t wr_onewire_open(const char* bus, uint32_t bus_length, uint64_t rom, uint32_t flags);   /* flags 0 */
-#define wr_onewire_open_cstr(bus, rom) wr_onewire_open((bus), wr_strlen(bus), (rom), 0)
-int32_t wr_onewire_transaction(int32_t device, const wr_onewire_op* ops, uint32_t count);   /* up to 16 */
-int32_t wr_onewire_search(const char* bus, uint32_t bus_length, wr_onewire_search_state* state,
-                          uint32_t flags);   /* 1: found the next; 0: no more */
-#define wr_onewire_search_cstr(bus, state, flags) wr_onewire_search((bus), wr_strlen(bus), (state), (flags))
-int32_t wr_onewire_write_read(int32_t device, const void* out, uint32_t out_length, void* in, uint32_t in_length);
-uint8_t wr_onewire_crc8(const void* data, uint32_t length);
-/* -WR_ENACK: no device answered */
-
-/* DS18B20 temperature sensors: */
-#define WR_DS18B20_FAMILY 0x28u
-int32_t wr_ds18b20_convert(int32_t device);                       /* a measurement, 750 ms */
-int32_t wr_ds18b20_read(int32_t device, int32_t* millicelsius);   /* its result, thousandths of a degree */
-```
-
-### Counters
-
-Example: [`counter.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/counter.c).
-
-Pulse counters and quadrature encoders: the hardware counts, so no edge
-is lost while the program is busy.
-
-```c
-#define WR_COUNTER_RISING  1u   /* counter-open modes: a pulse counter's edges */
-#define WR_COUNTER_FALLING 2u
-#define WR_COUNTER_BOTH    3u
-#define WR_COUNTER_X1      4u   /* an encoder's steps per cycle of A and B */
-#define WR_COUNTER_X2      5u
-#define WR_COUNTER_X4      6u
-#define WR_COUNTER_KIND      1u /* counter-get: WR_COUNTER_PULSE or WR_COUNTER_QUADRATURE */
-#define WR_COUNTER_MAX_HZ    2u /* the fastest edges it counts, 0 when unknown */
-#define WR_COUNTER_FILTER_NS 3u /* the glitch filter the hardware set */
-#define WR_COUNTER_PULSE      1u
-#define WR_COUNTER_QUADRATURE 2u
-
-int32_t wr_counter_open(const char* name, uint32_t name_length, uint32_t mode, uint32_t filter_ns);
-#define wr_counter_open_cstr(name, mode, filter_ns) wr_counter_open((name), wr_strlen(name), (mode), (filter_ns))
-int32_t wr_counter_read(int32_t counter, int32_t* count);   /* 32 bits that wrap: subtract two reads */
-int32_t wr_counter_set(int32_t counter, int32_t count);
-int32_t wr_counter_watch(int32_t counter, int32_t low, int32_t high);   /* ready while below low or above high;
-                                                                           INT32_MIN, INT32_MAX stops */
-int32_t wr_counter_get(int32_t counter, uint32_t property);
-```
-
-### Analog outputs
-
-Example: [`analog.c`](https://github.com/wasm-rtos/wasm-rtos-examples/blob/main/programs/analog.c).
-
-One program per output; it starts at 0 and switches off when closed.
-
-```c
-#define WR_DAC_RESOLUTION    1u  /* bits of a raw value */
-#define WR_DAC_MAX           2u  /* the largest raw value */
-#define WR_DAC_FULL_SCALE_MV 3u  /* the voltage of the largest raw value */
-#define WR_DAC_VALUE         4u  /* the raw value last written */
-
-int32_t wr_dac_open(const char* name, uint32_t name_length, uint32_t flags);   /* flags 0 */
-#define wr_dac_open_cstr(name) wr_dac_open((name), wr_strlen(name), 0)
-int32_t wr_dac_write(int32_t output, uint32_t raw);   /* up to WR_DAC_MAX */
-int32_t wr_dac_write_mv(int32_t output, uint32_t mv); /* the nearest step */
-int32_t wr_dac_get(int32_t output, uint32_t property);
-```
-
 ### Program metadata
 
 Each at most once, at file scope. A program that overflows its stack traps
@@ -727,108 +688,6 @@ key presses, serial bytes) is lost, except what woke the board.
 #define WR_EINUSE       22  /* another program uses it */
 #define WR_ENACK        23  /* i2c: the address or a byte was not acknowledged; onewire: no presence pulse */
 #define WR_EBUS         24  /* the bus failed: lost arbitration, stuck lines */
-```
-
-## On a board
-
-A board gives the kernel a clock, says where programs' output goes,
-mounts its files, names its devices and runs the scheduler. These are the
-calls it uses; `os.h` describes each and holds the rest (statistics,
-snapshots of single tasks, loaders), and [docs/porting.md](docs/porting.md)
-walks through them.
-
-```c
-/* Start, and run the programs a slice at a time. */
-OsStatus os_init(void);
-void     os_shutdown(void);
-OsStatus os_schedule(void);   /* OS_STATUS_NO_READY_TASKS: nothing to run now */
-
-/* The board's millisecond clock; arm_wakeup and cancel_wakeup may be NULL (both or neither). */
-typedef uint32_t (*OsClockNowMsFunction)(void* context);
-typedef void (*OsClockArmWakeupFunction)(void* context, uint32_t delay_ms);
-typedef void (*OsClockCancelWakeupFunction)(void* context);
-typedef struct OsClockPort
-{
-    OsClockNowMsFunction now_ms;
-    OsClockArmWakeupFunction arm_wakeup;
-    OsClockCancelWakeupFunction cancel_wakeup;
-    void* context;
-} OsClockPort;
-OsStatus os_clock_port_set(const OsClockPort* port);
-OsStatus os_clock_poll(void);           /* the clock moved: due timers and wakeups */
-void     os_tick(uint32_t milliseconds);   /* or drive time yourself */
-
-/* Where programs' output goes: write gets the task that wrote, so a board can keep a log per program. */
-typedef struct OsOutputPort
-{
-    void* context;
-    void (*write)(void* context, uint32_t task_id, uint32_t fd, const void* data, uint32_t size);
-} OsOutputPort;
-OsStatus os_output_port_set(const OsOutputPort* port);
-
-/* Files, read-only, at a path (fs.h): a driver of your own, or a tar image served in place. */
-OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context);
-OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size);
-extern const OsFsDriver os_fs_tar_driver;
-
-/* Programs: from bytes (flash, RAM) or from a file; NULL argv with argc 0, stack_size 0: the program's own. */
-OsStatus os_task_create(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
-                        const char* entry_function_name, const char* task_name, uint32_t stack_size,
-                        uint32_t priority);   /* entry "_start" for WASI programs */
-OsStatus os_task_spawn_path(OsTaskHandle* out_task, const char* path, const char* const* argv, uint32_t argc,
-                            uint32_t priority, uint32_t stack_size);
-OsStatus    os_task_delete(OsTaskHandle task);
-OsTaskState os_task_get_state(OsTaskHandle task);   /* OS_TASK_DEAD once it has ended */
-uint32_t    os_task_get_exit_code(OsTaskHandle task);
-/* priority: OS_TASK_PRIORITY_IDLE 0, _LOW 1, _NORMAL 5, _HIGH 10, _REALTIME 20 */
-
-/* Memory larger than RAM: slots of a frame each on an SD card, SPI RAM or flash; ram_frames kept in RAM. */
-typedef struct OsPageStore
-{
-    void* context;
-    uint32_t slots;
-    uint32_t ram_frames;
-    OsStatus (*write)(void* context, uint32_t slot, const void* frame);
-    OsStatus (*read)(void* context, uint32_t slot, void* frame);
-    OsStatus (*read_start)(void* context, uint32_t slot, void* frame);          /* optional: in the background */
-    OsStatus (*finish)(void* context, uint32_t slot);
-    OsStatus (*write_start)(void* context, uint32_t slot, const void* frame);
-    void* ram;                                                                 /* optional: a region for frames */
-    void (*drop)(void* context, uint32_t slot);                                /* optional */
-} OsPageStore;
-OsStatus os_page_store_set(const OsPageStore* store);                     /* the first, with the RAM budget */
-OsStatus os_page_store_add(const OsPageStore* store, uint32_t priority);  /* more, the highest first */
-void     os_page_read_done(uint32_t slot, OsStatus status);               /* a read_start ended */
-void     os_page_write_done(uint32_t slot, OsStatus status);              /* a write_start ended */
-
-/* Deep sleep: save everything when there is nothing to do for long, restore at start. */
-uint32_t os_get_next_wakeup_ms(void);   /* OS_WAIT_FOREVER: only a pin will wake it */
-typedef OsStatus (*OsSnapshotWrite)(void* context, const void* data, uint32_t size);
-typedef OsStatus (*OsSnapshotRead)(void* context, void* data, uint32_t size);
-typedef OsStatus (*OsModuleFind)(void* context, const char* task_name, const uint8_t** out_bytes,
-                                 uint32_t* out_size);   /* the bytes a task was made from */
-OsStatus os_system_save(OsSnapshotWrite write, void* context);
-OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, void* find_context,
-                           uint32_t slept_ms);
-```
-
-Devices join by the names programs ask for, through the device library's
-ports (`hw.h`; every kind, its call and its limits are in
-[hw/README.md](hw/README.md#devices) and [hw/docs/porting.md](hw/docs/porting.md)).
-Pins, for one:
-
-```c
-typedef struct HwGpioPort
-{
-    void* context;
-    HwStatus (*configure)(void* context, uint32_t pin, uint32_t flags);
-    HwStatus (*write)(void* context, uint32_t pin, uint8_t level);
-    HwStatus (*read)(void* context, uint32_t pin, uint8_t* out_level);
-} HwGpioPort;
-HwStatus hw_gpio_port_set(const HwGpioPort* port);
-HwStatus hw_gpio_add_pin(const char* name, uint32_t pin, uint32_t capabilities, uint32_t options);
-/* capabilities: HW_GPIO_CAN_INPUT, _OUTPUT, _PULL_UP, _PULL_DOWN, _OPEN_DRAIN, _EDGES, _PWM, _PULSE */
-void     hw_gpio_edge(uint32_t pin, uint32_t edges);   /* from its interrupt: HW_GPIO_EDGE_RISING, _FALLING */
 ```
 
 ## Examples
