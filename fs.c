@@ -1602,7 +1602,6 @@ static OS_HOST_FUNCTION(os_fs_wasi_read_only)
 {
     OS_HOST_RETURNS(uint32_t);
     (void)runtime;
-    (void)runtime;
     (void)os_host_user;
     (void)os_host_slot;
     (void)os_host_memory;
@@ -1613,7 +1612,6 @@ static OS_HOST_FUNCTION(os_fs_wasi_not_supported)
 {
     OS_HOST_RETURNS(uint32_t);
     (void)runtime;
-    (void)runtime;
     (void)os_host_user;
     (void)os_host_slot;
     (void)os_host_memory;
@@ -1623,7 +1621,6 @@ static OS_HOST_FUNCTION(os_fs_wasi_not_supported)
 static OS_HOST_FUNCTION(os_fs_wasi_no_effect)
 {
     OS_HOST_RETURNS(uint32_t);
-    (void)runtime;
     (void)runtime;
     (void)os_host_user;
     (void)os_host_slot;
