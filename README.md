@@ -307,6 +307,14 @@ typedef WmHostFunction OsHostImportFunction;
 OsStatus os_host_import_register(const char* module_name, const char* import_name, const char* signature,
                                  OsHostImportFunction function);
 void     os_host_import_clear_all(void);
+OsTaskHandle os_task_get_current(void);   /* inside one: the task that called it */
+
+/* One that makes the program wait: os_host_wait_begin(raw_return), then a waiting call
+ * (os_queue_receive_wait, os_task_delay_ms), and return os_host_wait_end(); the program blocks,
+ * the others run, and the result slot gets the wait's status when it wakes. */
+OsStatus os_host_wait_begin(uint32_t* result_slot);
+WmResult os_host_wait_end(void);
+OsStatus os_task_delay_ms(uint32_t delay_ms);
 
 /* Writing one:
  *   OS_HOST_FUNCTION(name)                  declares it
@@ -325,6 +333,24 @@ Read-only, by path: a driver of the board's own, or a tar image served in
 place (a program in flash runs without a copy).
 
 ```c
+#define OS_FS_PATH_MAX 256U
+#define OS_FS_NAME_MAX 100U
+typedef enum OsFsType
+{
+    OS_FS_TYPE_FILE = 1,
+    OS_FS_TYPE_DIRECTORY = 2
+} OsFsType;
+typedef struct OsFsStat
+{
+    OsFsType type;
+    uint64_t size;
+} OsFsStat;
+typedef struct OsFsDirEntry
+{
+    OsFsType type;
+    char name[OS_FS_NAME_MAX + 1U];
+} OsFsDirEntry;
+
 typedef struct OsFsDriver
 {
     OsStatus (*stat)(void* context, const char* path, OsFsStat* out_stat);
@@ -337,6 +363,8 @@ typedef struct OsFsDriver
 } OsFsDriver;
 OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context);   /* "/sd", "/apps" */
 OsStatus os_fs_unmount(const char* path);
+OsStatus os_fs_stat(const char* path, OsFsStat* out_stat);
+OsStatus os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry);   /* entry index, in a stable order */
 
 typedef struct OsFsTar
 {
