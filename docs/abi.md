@@ -316,8 +316,8 @@ chip on a bus.
   `-WR_EBUS` (lost arbitration, stuck lines), `-WR_ETIMEOUT` (a device held
   the clock too long), `-WR_EFAULT`, `-WR_EINVAL`, `-WR_ELIMIT` (more than
   16 ops).
-- The bus speed is the profile's. C helpers: `wr_i2c_write`, `wr_i2c_read`,
-  `wr_i2c_write_read` (register reads).
+- The bus speed is the profile's. Helpers for C (`wr_i2c_write`,
+  `wr_i2c_read`, `wr_i2c_write_read` for register reads) are in [wasm-rtos-libraries](https://github.com/wasm-rtos/wasm-rtos-libraries).
 
 ### `spi` (1.3)
 SPI buses named as the device profile names them (`"spi0"`).
@@ -398,8 +398,8 @@ Serial ports, named as the device profile names them (`"uart1"`, `"gps"`).
 - `write(port, data, length)` hands the port what fits in its send buffer
   and returns how many bytes that was. After a short write,
   `wait-writable(port, timeout)` waits until there is room again (0 at once
-  when there is; with timeout 0, `-WR_EFULL` when there is not). C:
-  `wr_uart_write_all` loops over both.
+  when there is; with timeout 0, `-WR_EFULL` when there is not).
+  `wr_uart_write_all` in [wasm-rtos-libraries](https://github.com/wasm-rtos/wasm-rtos-libraries) loops over both.
 - `get(port, property)`: 1 `baud`, 2 `available` (bytes waiting), 3
   `errors` (frame, parity and overrun errors and dropped bytes since the
   last time the program asked).
@@ -428,8 +428,8 @@ calling program waits while it works.
   first edge until `idle_ns` pass without one or `max` items are full, and
   returns how many it wrote; `-WR_ETIMEOUT` when no edge comes within
   `timeout_ms`.
-- C helpers: `wr_ws2812_show` (bytes plus the latch time),
-  `wr_nec_encode` and `wr_nec_decode` for NEC infrared remotes.
+- Helpers for C in [wasm-rtos-libraries](https://github.com/wasm-rtos/wasm-rtos-libraries): `wr_ws2812_show` (bytes plus the latch
+  time), `wr_nec_encode` and `wr_nec_decode` for NEC infrared remotes.
 - Like a background bus transfer, the wait for a train is not cut short:
   pausing or aborting the program's wait lets the train end first.
 
@@ -474,9 +474,10 @@ number, the CRC-8 in the high byte (the order they go over the wire).
   (a shorted line, a ROM code that arrived broken), `-WR_EUNSUPPORTED` (a
   power op on a bus without a strong pull-up), `-WR_EFAULT`, `-WR_EINVAL`,
   `-WR_ELIMIT`.
-- C helpers: `wr_onewire_crc8`, `wr_onewire_write_read`, and for DS18B20
-  temperature sensors `wr_ds18b20_convert` (powers the conversion where it
-  can, waits otherwise) and `wr_ds18b20_read` (thousandths of a degree).
+- Helpers for C in [wasm-rtos-libraries](https://github.com/wasm-rtos/wasm-rtos-libraries): `wr_onewire_crc8`, `wr_onewire_write_read`,
+  and for DS18B20 temperature sensors `wr_ds18b20_convert` (powers the
+  conversion where it can, waits otherwise) and `wr_ds18b20_read`
+  (thousandths of a degree).
 - Transactions run whole and wait like those of `i2c` and `spi` above.
 
 ### `counter` (1.7)

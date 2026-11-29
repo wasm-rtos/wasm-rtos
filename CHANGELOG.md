@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Helpers for chips move to wasm-rtos-libraries**: `wr_ds18b20_convert`
+  leaves `include/wasm-rtos.h` for `devices/wasm-rtos-devices.h` there;
+  the ABI's constants (`WR_DS18B20_FAMILY`) and calls stay.
 - **A task is a store** (decision 18, on wasm-rtos-vm decision 25):
   everything a task makes in the interpreter is in one store, freed with
   it. A program's module shared by its processes is the engine's,
