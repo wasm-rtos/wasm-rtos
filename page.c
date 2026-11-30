@@ -1203,7 +1203,12 @@ OsStatus os_page_image_load(const OsPageImage* image, WmRuntime* runtime, WmInst
     {
         return stream.status;
     }
-    return *out_result == NULL ? OS_STATUS_OK : OS_STATUS_WASM_ERROR;
+    if (*out_result == NULL)
+    {
+        return OS_STATUS_OK;
+    }
+    /* Out of heap for the state: the task can wait for room (decision 19). */
+    return strncmp(*out_result, "exhaustion", 10U) == 0 ? OS_STATUS_OUT_OF_MEMORY : OS_STATUS_WASM_ERROR;
 }
 
 void os_page_image_drop(OsPageImage* image)

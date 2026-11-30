@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Short of RAM, a task waits to come back instead of ending** (decision
+  19): out of memory when a task is built (new, back from swap,
+  restored), the code cache's records go, then a task left alone swaps
+  out, and the build runs again; a task with still no room to come back
+  waits, swapped out, until a task ends, is deleted or swaps out. One
+  loop in place of three retries inside the build. Out of heap while a
+  task is created, `os_task_create` answers `OS_STATUS_OUT_OF_MEMORY`
+  (it was `OS_STATUS_WASM_ERROR`).
 - **Helpers for chips move to wasm-rtos-libraries**: `wr_ds18b20_convert`
   leaves `include/wasm-rtos.h` for `devices/wasm-rtos-devices.h` there;
   the ABI's constants (`WR_DS18B20_FAMILY`) and calls stay.

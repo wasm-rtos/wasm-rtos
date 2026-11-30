@@ -1646,3 +1646,111 @@ whose host is the task.
   keeps, about 2.5 percent on the boards. 8 tasks fit the arena before,
   7 after. Fewer, larger allocations would lower it, and the heap's own
   overhead with it.
+
+## 19. Short of RAM, a task waits to come back instead of ending
+
+**Decided and built (2026-11-30).** The user: «приступай».
+
+### Problem
+
+The scheduler brings a swapped-out task back before its slice; when the
+heap has no room for its runtime, its instance or its state, the task
+ended with an error ("swap_in: cannot recreate the runtime"). A program
+that runs is never ended for want of memory: the one asking for more is
+refused. Before the task ended the kernel freed only the code cache's
+records, in three places of the build (the runtime, the module, the
+instance), and a loader's build not at all. Nothing ever moved another
+task out of RAM to make room for it.
+
+### Decision
+
+- **Room is made in one place**: `os_task_create_wasm` builds the task
+  and, out of memory, makes room and builds it again, on the memory its
+  store kept if it has one. The three retries inside the build go: one
+  loop covers the runtime, the module, the instance, a loader's build and
+  the state read back, for a new task, a swap-in and a restore alike.
+- **Making room** (`os_make_room`): the code cache's records go first
+  (only those not on a call stack; it counts only if some went); then a
+  task left alone swaps out: one that waits with no deadline or one
+  `OS_PAGE_CLEAN_COLD_MS` away or more (the rule decision 13 writes
+  ahead by, now one function), not for a frame or a transfer, of a
+  priority not above the one asking.
+- **With still no room, the task waits**: swapped out, in the wait it
+  has for a frame read in the background (`OS_TASK_WAIT_PAGE`), from
+  where it runs its swap-in again. Any other failure (the page store's)
+  ends it as before.
+- **Woken by RAM given up for good**: a task that ends, is deleted or
+  swaps out (`os_task_drop_wasm`). A swap-in that failed gave back only
+  what it took and wakes no one, so two tasks short of room do not wake
+  each other in turn.
+
+### Why
+
+- Ending a running program for want of RAM is what the page store is
+  there to avoid; the program's state and memory are safe in the store,
+  so it can wait as long as it must.
+- The kernel already knows which tasks are left alone (decision 13
+  writes their memory ahead) and how to wait for memory (a frame read):
+  both are reused, nothing new to wait on.
+
+### Instead
+
+- **A retry on a timer**: no wake points, but slices spent while nothing
+  changed, and a wait that does not say why.
+- **Wake on any `os_task_drop_wasm`**: two tasks short of room wake each
+  other for ever (the test catches it).
+
+### Steps
+
+| # | What | Where |
+|---|---|---|
+| 1 | `os_make_room`, `os_task_swap_out_one` on the rule of `os_task_clean_one`; one loop in `os_task_create_wasm` | `os.c`, `snapshot.c` |
+| 2 | Out of memory at swap-in: the task waits (`os_page_wait_begin`); woken in `os_task_drop_wasm` (`os_swapped_wait_end`) | `sched.c`, `os.c` |
+| 3 | The state read back short of heap says so (`OS_STATUS_OUT_OF_MEMORY`, not a wasm error) | `page.c` |
+| 4 | dylink.0: a memory that cannot grow says "out of memory", not "too large" | wasm-rtos-dylink |
+| 5 | Tests: on a limited heap, a task waits swapped out, takes no slices, a deletion wakes it and it ends as it would have; two short of room do not wake each other; a task left alone leaves RAM for it, not one of a higher priority | wasm-rtos-tests `task_swap` |
+| 6 | `os.h`, CHANGELOG | kernel |
+
+### Built
+
+As on paper.
+
+- The cache's check of what it gave up is needed: records of functions
+  on a call stack stay, and a loop on "the cache is not empty" never
+  ended (the test hung before it).
+- The engine's "exhaustion:" is now `OS_STATUS_OUT_OF_MEMORY` where a
+  task is built (it was `OS_STATUS_WASM_ERROR`, and the retries read the
+  text themselves): the loop sees a module or an instance short of heap,
+  not only the runtime. A program's start function keeps
+  `OS_STATUS_WASM_ERROR`: a call stack it exhausts is its own, no reason
+  to swap others out. Found on the Black Pill, where the runtime fitted
+  and the module did not; the computer's test now tries every step.
+- Lines: 107 in, 62 out in the kernel's sources (`os_internal.h` too),
+  comments and braces counted.
+
+### Checks
+
+- wasm-rtos-tests, 92 tests, plain and with every memory paged;
+  `task_swap` 47 checks, also under AddressSanitizer and
+  UndefinedBehaviorSanitizer. The heap of the test is the engine's
+  through `wm_set_allocator`, with a limit: half of what a sleeper takes
+  in RAM; and 32 limits from none to all but one 32nd of it, so that the
+  heap runs out at each step of the build in turn: none ends, all 32
+  come back (with exhaustion still a wasm error, 4 of 32 ended).
+- Broken on purpose: no wait (the task ends), a wake on every drop (two
+  wake each other), no swap-out of a task left alone (the sleeper never
+  comes back): `task_swap` fails each time.
+- dylink's test, 68 checks in its four builds.
+- `instance_fail` and `code_store` fail under AddressSanitizer on `main`
+  as on this branch (decision 18).
+- ESP32 (esp32dev), the board checks with two more, on the chip's own
+  heap taken in small blocks down to half of what a sleeper needs (25552
+  bytes): 26 of 26, nothing leaked. The swapped-out sleeper waits, a
+  deletion wakes it, it ends (1279 ms of sleeps in all, 300 of them
+  waiting); a task waiting for ever on a queue swaps out for it. On
+  `main` the same two fail: the sleeper ends with an error.
+  Again after exhaustion became out of memory: 26 of 26.
+- Black Pill (STM32F411, the engine's heap of 104 KiB): the same two
+  pass (24024 bytes a sleeper; 1270 ms of sleeps); 23 of 24, CoreMark
+  does not fit as before; 10 programs at once and 500 round trips in
+  75 ms as before; nothing leaked.

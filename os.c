@@ -875,37 +875,21 @@ static WmResult os_task_instantiate(OsTaskHandle task, WmMemory* kept, OsImportL
         : wm_instance_new(&task->wasm_instance, task->store, task->wasm_module, NULL, os_resolve_import, link);
 }
 
-/* The program's module again, for a second try: parsed anew if its last instance took it. */
-static WmResult os_task_retake_module(OsTaskHandle task)
-{
-#if OS_HAS_PROCESSES
-    if (task->module_shared)
-    {
-        return os_program_module_take(task->program, &task->wasm_module);
-    }
-#else
-    (void)task;
-#endif
-    return NULL;
-}
-
 WmMemory* os_task_kept_memory(OsTaskHandle task)
 {
     return task->store != NULL && task->wasm_instance == NULL ? wm_store_memory(task->store, 0U) : NULL;
 }
 
 /*
- * Out of memory while making a program: the code cache's records (only a
- * speed-up, made again when called) go, and it gets one more try.
+ * Out of memory while making a task's program (decision 19): the code
+ * cache's records (only a speed-up, made again when called) go first; then
+ * a task left alone swaps out. 0 when nothing more can go.
  */
-static uint8_t os_retry_without_code_cache(WmResult result)
+static uint8_t os_make_room(OsTaskHandle task)
 {
-    if (result == NULL || strncmp(result, "exhaustion", 10) != 0 || wm_code_cache_bytes() == 0U)
-    {
-        return 0U;
-    }
-    wm_code_cache_trim(0U);
-    return 1U;
+    size_t cached = wm_code_cache_bytes();
+    /* Functions on a call stack keep their records: the cache counts only if it gave some up. */
+    return wm_code_cache_trim(0U) < cached || os_task_swap_out_one(task);
 }
 
 /*
@@ -940,7 +924,7 @@ static WmResult os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes
 }
 
 
-OsStatus os_task_create_wasm(
+static OsStatus os_task_build(
     OsTaskHandle task,
     uint8_t* wasm_bytes,
     uint32_t wasm_size,
@@ -964,11 +948,6 @@ OsStatus os_task_create_wasm(
 
     /* Frames: one per 64 bytes of stack, enough for calls that keep a few values each. */
     task->wasm_runtime = wm_runtime_new(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
-    if (task->wasm_runtime == NULL && wm_code_cache_bytes() != 0U)
-    {
-        wm_code_cache_trim(0U);
-        task->wasm_runtime = wm_runtime_new(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
-    }
     if (task->wasm_runtime == NULL)
     {
         return OS_STATUS_OUT_OF_MEMORY;
@@ -978,10 +957,6 @@ OsStatus os_task_create_wasm(
     task->wasm_stack_base = stack;
 
     result = os_task_load_module(task, wasm_bytes, wasm_size);
-    if (os_retry_without_code_cache(result))
-    {
-        result = os_task_load_module(task, wasm_bytes, wasm_size);
-    }
     if (result != NULL)
     {
         OsStatus status = os_wasm_result_to_status(result);
@@ -1023,9 +998,8 @@ OsStatus os_task_create_wasm(
         }
         if (kept_memory == NULL && loader->start != NULL && (result = loader->start(process, task->wasm_runtime)) != NULL)
         {
-            OsStatus status = os_wasm_result_to_status(result);
-            os_set_last_error(task, "start", result, status);
-            return status;
+            os_set_last_error(task, "start", result, OS_STATUS_WASM_ERROR);
+            return OS_STATUS_WASM_ERROR;
         }
         /* Look only in the program: a library may export the same name. */
         return os_find_entry_function(task, entry_function_name);
@@ -1034,19 +1008,6 @@ OsStatus os_task_create_wasm(
     memset(&link, 0, sizeof(link));
     link.program = task->wasm_module;
     result = os_task_instantiate(task, kept, &link);
-    if (result != NULL)
-    {
-        os_drop_failed_instance(task);
-    }
-    if (os_retry_without_code_cache(result))
-    {
-        /* The program's module goes with its last instance: the dropped one may have been it. */
-        if ((result = os_task_retake_module(task)) == NULL)
-        {
-            link.program = task->wasm_module;
-            result = os_task_instantiate(task, kept, &link);
-        }
-    }
     if (result != NULL)
     {
         OsStatus status = os_wasm_result_to_status(result);
@@ -1063,15 +1024,33 @@ OsStatus os_task_create_wasm(
         }
     }
 
+    /* What the program's start does is its own: a call stack it exhausts is no reason to make room. */
     result = kept != NULL ? NULL : wm_instance_start(task->wasm_instance, task->wasm_runtime);
     if (result != NULL)
     {
-        OsStatus status = os_wasm_result_to_status(result);
-        os_set_last_error(task, "start", result, status);
-        return status;
+        os_set_last_error(task, "start", result, OS_STATUS_WASM_ERROR);
+        return OS_STATUS_WASM_ERROR;
     }
 
     return os_find_entry_function(task, entry_function_name);
+}
+
+OsStatus os_task_create_wasm(
+    OsTaskHandle task,
+    uint8_t* wasm_bytes,
+    uint32_t wasm_size,
+    const char* entry_function_name,
+    uint32_t stack_size
+)
+{
+    OsStatus status;
+    /* Short of RAM: room is made and the task is built again, on the memory its store kept if it has one. */
+    while ((status = os_task_build(task, wasm_bytes, wasm_size, entry_function_name, stack_size)) ==
+               OS_STATUS_OUT_OF_MEMORY && os_make_room(task))
+    {
+        os_task_drop_wasm(task, task->swapped);
+    }
+    return status;
 }
 
 static OsStatus os_find_entry_function(OsTaskHandle task, const char* entry_function_name)
@@ -1404,6 +1383,11 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
             wm_memory_free(memory);
         }
     }
+    /* RAM given up for good wakes those that wait for it; a swap-in that failed gave back only what it took. */
+    if (!keep_memory || !task->swapped)
+    {
+        os_swapped_wait_end();
+    }
     task->wasm_instance = NULL;
     task->wasm_runtime = NULL;
     task->wasm_module = NULL;
@@ -1517,14 +1501,14 @@ static const char* os_detect_entry_function(const WmInstance* instance)
     return NULL;
 }
 
+/* Out of heap (the engine's "exhaustion:") while a task is built: room can be made for it (decision 19). */
 static OsStatus os_wasm_result_to_status(WmResult result)
 {
     if (result == NULL)
     {
         return OS_STATUS_OK;
     }
-
-    return OS_STATUS_WASM_ERROR;
+    return strncmp(result, "exhaustion", 10U) == 0 ? OS_STATUS_OUT_OF_MEMORY : OS_STATUS_WASM_ERROR;
 }
 
 OsStatus os_wasm_snapshot_result_to_status(WmResult result)
