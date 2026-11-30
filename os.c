@@ -412,7 +412,8 @@ static int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t byt
     OsTaskHandle task = (OsTaskHandle)host;
     (void)store;
     (void)kind;
-    return task == NULL || task->memory_limit == 0U || bytes <= task->memory_limit;
+    /* Back from swap a task gets its own again (its tables made anew): growth only is held to the limit. */
+    return task == NULL || task->memory_limit == 0U || task->swapped || bytes <= task->memory_limit;
 }
 
 OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes)
