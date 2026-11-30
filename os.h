@@ -846,7 +846,8 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
  * a program can grow by while it runs. The interpreter asks before the
  * task's memory or a table is made or grows; over the limit memory.grow and
  * table.grow give -1, and a memory the task would need is not made (a
- * swap-in or restart refused); the task fails alone, the others go on.
+ * restart refused); the task fails alone, the others go on. Back from swap
+ * it gets what it had (its memory, its tables made anew) whatever the limit.
  * What an instance takes besides is fixed when it is made. 0, the default:
  * none. It holds from now on, also for what the task already has (none of
  * it is freed). In every build, AVR too: nothing is counted for it.

@@ -1725,6 +1725,14 @@ As on paper.
   `OS_STATUS_WASM_ERROR`: a call stack it exhausts is its own, no reason
   to swap others out. Found on the Black Pill, where the runtime fitted
   and the module did not; the computer's test now tries every step.
+- A task's limit (decision 18) lowered below what it has: back from swap
+  its instance's own tables are made anew and asked for, beside the
+  memory it kept, and the kernel said no: the task waited for room that
+  could never help, waking at every task that gave RAM up. Now a task
+  coming back gets its own again whatever the limit (`os_store_growing`
+  says yes while it is swapped out): a limit holds growth, and what a
+  task has, out in the store or in RAM, is still its own. One condition;
+  `task_swap` checks it with a program calling through a table.
 - Lines: 107 in, 62 out in the kernel's sources (`os_internal.h` too),
   comments and braces counted.
 

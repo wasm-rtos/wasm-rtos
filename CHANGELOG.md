@@ -9,7 +9,9 @@
   waits, swapped out, until a task ends, is deleted or swaps out. One
   loop in place of three retries inside the build. Out of heap while a
   task is created, `os_task_create` answers `OS_STATUS_OUT_OF_MEMORY`
-  (it was `OS_STATUS_WASM_ERROR`).
+  (it was `OS_STATUS_WASM_ERROR`). A task back from swap gets what it
+  had whatever its memory limit (`os_task_set_memory_limit` holds growth):
+  a limit lowered below its memory and tables no longer keeps it out.
 - **Helpers for chips move to wasm-rtos-libraries**: `wr_ds18b20_convert`
   leaves `include/wasm-rtos.h` for `devices/wasm-rtos-devices.h` there;
   the ABI's constants (`WR_DS18B20_FAMILY`) and calls stay.
