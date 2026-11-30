@@ -702,9 +702,19 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
     WmResult result = NULL;
     const char* phase = "call";
 
-    if (task != NULL && task->swapped && os_task_swap_in(task) != OS_STATUS_OK)
+    if (task != NULL && task->swapped)
     {
-        return OS_TASK_RUN_ERROR;
+        OsStatus status = os_task_swap_in(task);
+        /* No room even after some was made: it waits, swapped out, for RAM a task gives up (decision 19). */
+        if (status == OS_STATUS_OUT_OF_MEMORY && os_page_wait_begin(task) == OS_STATUS_OK)
+        {
+            os_clear_last_error();
+            return OS_TASK_RUN_SUSPENDED;
+        }
+        if (status != OS_STATUS_OK)
+        {
+            return OS_TASK_RUN_ERROR;
+        }
     }
 
     if (task == NULL || task->wasm_runtime == NULL || task->wasm_entry_function == NULL)
@@ -1001,6 +1011,25 @@ void os_page_wait_end(uint32_t task_id)
     }
     os_complete_task_wait(task, OS_STATUS_OK, 0U);
     os_recalculate_task_counters();
+}
+
+void os_swapped_wait_end(void)
+{
+    OsTaskHandle task = NULL;
+    uint8_t woke = 0U;
+
+    for (task = g_os.task_list; task != NULL; task = task->next)
+    {
+        if (task->swapped && task->state == OS_TASK_WAITING && task->wait_type == OS_TASK_WAIT_PAGE)
+        {
+            os_complete_task_wait(task, OS_STATUS_OK, 0U);
+            woke = 1U;
+        }
+    }
+    if (woke)
+    {
+        os_recalculate_task_counters();
+    }
 }
 
 void os_transfer_finish_task(uint32_t task_id)

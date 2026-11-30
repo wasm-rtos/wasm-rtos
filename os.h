@@ -259,7 +259,8 @@ void os_shutdown(void);
  * point: _start (WASI command), then app_main, then main. Every function
  * import must resolve when the task is created; otherwise creation fails
  * with OS_STATUS_WASM_ERROR and os_get_last_error_result() names the first
- * missing import.
+ * missing import. Short of RAM, room is made as for os_task_swap_in (a task
+ * left alone may be swapped out); with still none, OS_STATUS_OUT_OF_MEMORY.
  */
 OsStatus os_task_create(
     OsTaskHandle* out_task,
@@ -769,8 +770,12 @@ OsStatus os_task_swap_out(OsTaskHandle task);
 
 /*
  * Bring a swapped-out task back now. The scheduler does this by itself before
- * the task's next slice; if that fails, the task ends with
- * OS_TASK_EXIT_WASM_ERROR and the error phase "swap_in".
+ * the task's next slice. Short of RAM, the code cache's records go, then a
+ * task left alone (waiting with no deadline or one a second away or more,
+ * of a priority not above) is swapped out; with still no room the task
+ * waits, swapped out, until a task ends, is deleted or swaps out
+ * (OS_STATUS_OUT_OF_MEMORY here). Any other failure (the page store's)
+ * ends it with OS_TASK_EXIT_WASM_ERROR and the error phase "swap_in".
  */
 OsStatus os_task_swap_in(OsTaskHandle task);
 

@@ -199,6 +199,8 @@ void os_page_poll(void);
 /* A task waits for a frame read in the background, from the end of its slice; then it goes on. */
 OsStatus os_page_wait_begin(OsTaskHandle task);
 void os_page_wait_end(uint32_t task_id);
+/* RAM given up for good: tasks swapped out that found no room to come back try again (decision 19). */
+void os_swapped_wait_end(void);
 /*
  * The memory of another task, in one block, leaves RAM whole
  * (wm_memory_block_out): only a task between two slices (started, not
@@ -212,6 +214,12 @@ int os_task_block_out_one(int cold_only);
  * (wm_memory_clean): 1 if one was, 0 when all such have their copies.
  */
 int os_task_clean_one(void);
+/*
+ * Another task left alone as os_task_clean_one's, not waiting for a frame and
+ * of a priority not above for_task's, swapped out for the RAM for_task needs
+ * (decision 19): 1 if one was, 0 when none can.
+ */
+int os_task_swap_out_one(OsTaskHandle for_task);
 /*
  * What the scheduler does when nothing is ready and nothing is due within
  * OS_PAGE_CLEAN_QUIET_MS (decision 13): while RAM for frames is three
