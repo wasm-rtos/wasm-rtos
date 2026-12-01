@@ -201,7 +201,10 @@ OsStatus os_schedule(void)
 
     /* What drivers saw in the background, such as edges from interrupt handlers. */
     hw_drivers_poll();
-    os_page_poll();
+    if (g_os.page != NULL)
+    {
+        g_os.page->poll();
+    }
 
     if (g_os.clock_port.now_ms != NULL)
     {
@@ -212,25 +215,24 @@ OsStatus os_schedule(void)
         os_update_time_events();
     }
 
-#if OS_HAS_PROCESSES
-    os_reap_processes();
-#endif
+    if (g_os.proc != NULL)
+    {
+        g_os.proc->reap();
+    }
 
     task = os_select_next_ready_task();
     if (task == NULL)
     {
         g_os.current_task = NULL;
-#if OS_HAS_CODE_STORES
         /* Nothing to run, and nothing due for a while: time to write a program's code image. */
-        if (os_get_next_wakeup_ms() >= OS_CODE_QUIET_MS)
+        if (g_os.code != NULL && os_get_next_wakeup_ms() >= OS_CODE_QUIET_MS)
         {
-            (void)os_code_store_write_pending();
+            (void)g_os.code->write_pending();
         }
-#endif
         /* Or a frame of a sleeping task's memory to the page store, ahead of need (decision 13). */
-        if (os_get_next_wakeup_ms() >= OS_PAGE_CLEAN_QUIET_MS)
+        if (g_os.page != NULL && os_get_next_wakeup_ms() >= OS_PAGE_CLEAN_QUIET_MS)
         {
-            (void)os_page_clean_one();
+            (void)g_os.page->clean_one();
         }
         return OS_STATUS_NO_READY_TASKS;
     }
@@ -697,7 +699,7 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
 
     if (task != NULL && task->swapped)
     {
-        OsStatus status = os_task_swap_in(task);
+        OsStatus status = g_os.page->swap_in(task);
         /* No room even after some was made: it waits, swapped out, for RAM a task gives up (decision 19). */
         if (status == OS_STATUS_OUT_OF_MEMORY && os_page_wait_begin(task) == OS_STATUS_OK)
         {
@@ -717,9 +719,9 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
     }
 
     /* Paged while RAM was short: one block again, at full speed, when it has room. */
-    if (task->wasm_started && task->wasm_instance != NULL)
+    if (g_os.page != NULL && task->wasm_started && task->wasm_instance != NULL)
     {
-        os_page_block_in(wm_instance_memory(task->wasm_instance));
+        g_os.page->block_in(wm_instance_memory(task->wasm_instance));
     }
     wm_set_fuel(task->wasm_runtime,
                 OS_TASK_SLICE_FUEL > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (uint32_t)OS_TASK_SLICE_FUEL);
@@ -784,7 +786,7 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
      * No heap for its code: a task left alone leaves RAM for it first, as for a task coming back from swap, and it
      * tries again in its next slice (decision 19).
      */
-    if (result == wm_memory_wait && os_task_swap_out_one(task))
+    if (result == wm_memory_wait && g_os.page != NULL && g_os.page->swap_out_one(task))
     {
         os_clear_last_error();
         g_os.preempt_requested = 0U;

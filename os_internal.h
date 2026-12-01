@@ -239,7 +239,6 @@ void os_page_block_in(WmMemory* memory);
 /* The ABI result of waiting for a child: its exit code, or a negative error. */
 int32_t os_abi_child_result(OsTaskExitReason reason, uint32_t code);
 
-#if OS_HAS_PROCESSES
 /* ---- Children of the current task ----------------------------------------- */
 
 /*
@@ -253,7 +252,11 @@ OsStatus os_child_kill(uint32_t child_id);
 /* Whether child_id is a living-or-uncollected child of the current task. */
 uint8_t os_child_is_mine(uint32_t child_id);
 uint32_t os_current_parent_id(void);
-#endif
+/* The guest's proc calls, which only processes link (os_processes_add). */
+OS_HOST_FUNCTION(os_abi_proc_spawn);
+OS_HOST_FUNCTION(os_abi_proc_spawn_path);
+OS_HOST_FUNCTION(os_abi_proc_wait);
+OS_HOST_FUNCTION(os_abi_proc_kill);
 
 /* ---- Object names and guest references ----------------------------------- */
 

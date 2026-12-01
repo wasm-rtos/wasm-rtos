@@ -265,9 +265,7 @@ static const char* os_fs_mount_child(const char* path, uint32_t child_index)
 static const OsFsHooks g_fs_hooks = {
     os_fs_release_task, os_fs_shutdown,     os_fs_write_error, os_fs_resolve_wasi, os_fs_save_task,
     os_fs_restore_task,
-#if OS_HAS_PROCESSES
     os_program_from_path, os_fs_image_close,
-#endif
 };
 
 OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context)

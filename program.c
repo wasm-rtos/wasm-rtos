@@ -13,8 +13,6 @@
 
 #include "os_kernel.h"
 
-#if OS_HAS_PROCESSES
-
 static OsProgram* g_programs;
 
 static OsProgram* os_program_retain(OsProgram* program)
@@ -180,20 +178,19 @@ WmResult os_program_module_take(OsProgram* program, WmModule** out_module)
             return result;
         }
         wm_module_on_unused(program->module, os_program_module_unused, program);
-#if OS_HAS_CODE_STORES
-        os_code_module_loaded(program->module, program->bytes, program->size, &program->code);
-#endif
+        if (g_os.code != NULL)
+        {
+            g_os.code->module_loaded(program->module, program->bytes, program->size, &program->code);
+        }
     }
     *out_module = program->module;
     return NULL;
 }
 
-#if OS_HAS_CODE_STORES
 OsProgram* os_programs(void)
 {
     return g_programs;
 }
-#endif
 
 uint32_t os_get_program_count(void)
 {
@@ -206,12 +203,3 @@ uint32_t os_get_program_count(void)
     }
     return count;
 }
-
-#else
-
-uint32_t os_get_program_count(void)
-{
-    return 0U;
-}
-
-#endif

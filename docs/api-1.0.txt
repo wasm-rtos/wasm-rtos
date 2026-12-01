@@ -11,10 +11,8 @@ OS_APP_KEY_REQUIRES
 OS_APP_KEY_STACK_SIZE
 OS_CODE_MAX_STORES
 OS_CODE_QUIET_MS
-OS_HAS_CODE_STORES
 OS_HAS_COMPRESSED_STORE
 OS_HAS_MEMORY_ACCOUNTING
-OS_HAS_PROCESSES
 OS_HOST_ARG
 OS_HOST_CHECK_ADDR
 OS_HOST_COPY_FROM
@@ -180,6 +178,7 @@ os_page_store_priority
 os_page_store_remove
 os_page_store_set
 os_page_write_done
+os_processes_add
 os_queue_create
 os_queue_delete
 os_queue_get_count

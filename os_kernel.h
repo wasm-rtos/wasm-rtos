@@ -20,7 +20,6 @@
 
 /* A program processes share (program.c). */
 typedef struct OsProgram OsProgram;
-#if OS_HAS_CODE_STORES
 /* A module's code image (decision 11): the CRC-32 of the bytes it was parsed from once known, and the image's state. */
 typedef struct OsCodeImage
 {
@@ -28,17 +27,71 @@ typedef struct OsCodeImage
     uint8_t crc_known;
     uint8_t state;
 } OsCodeImage;
-#endif
+
+enum
+{
+    OS_CODE_IMAGE_NONE = 0,   /* not looked for yet */
+    OS_CODE_IMAGE_MAPPED = 1, /* its module runs from its image */
+    OS_CODE_IMAGE_WANTED = 2, /* none found: to be written */
+    OS_CODE_IMAGE_NOT = 3     /* none can be: no room, or not predecoded */
+};
+
+/*
+ * Code stores' part in the rest of the kernel (decision 11): there once a
+ * host adds one (os_code_store_add), NULL before; a build whose host adds
+ * none carries none of them.
+ */
+typedef struct OsCodeHooks
+{
+    /* A module was just parsed from bytes: map its image from a store, or note it wants one. */
+    void (*module_loaded)(WmModule* module, const uint8_t* bytes, uint32_t size, OsCodeImage* image);
+    OsStatus (*write_pending)(void);
+    void (*shutdown)(void);
+} OsCodeHooks;
+
+/* A process's state (os_task_spawn): only tasks started so have one, freed with the task. */
+typedef struct OsProcess
+{
+    /* The program it runs, shared with its other processes. */
+    OsProgram* program;
+    /* The path it was started by, which a saved system opens again. */
+    char* image_path;
+    char** argv;
+    uint32_t argc;
+    uint32_t parent_id;
+    uint8_t auto_reap;
+    uint8_t exit_collected;
+    uint8_t reap_pending;
+} OsProcess;
+
+/*
+ * Processes' part in the rest of the kernel: there once a host adds them
+ * (os_processes_add), NULL before; a build whose host adds none carries
+ * none of them. A task with a process means they are there.
+ */
+typedef struct OsProcessHooks
+{
+    /* The guest's proc calls that start, wait for and end children (abi.c). */
+    WmHostFunction abi_spawn;
+    WmHostFunction abi_spawn_path;
+    WmHostFunction abi_wait;
+    WmHostFunction abi_kill;
+    /* Dead tasks no one will collect, freed between slices. */
+    void (*reap)(void);
+    /* A task died or goes: its parent, if it waits, and its children learn of it. */
+    void (*on_dead)(OsTaskHandle task);
+    /* A process's state goes, with its reference to the program. */
+    void (*release)(OsProcess* process);
+    WmResult (*module_take)(OsProgram* program, WmModule** out_module);
+} OsProcessHooks;
 
 #define OS_TASK_NAME_MAX 32U
 #define OS_ERROR_DETAIL_MAX 96U
-#if OS_HAS_PROCESSES
 #ifndef OS_MAX_SPAWNED_TASKS
 #define OS_MAX_SPAWNED_TASKS 16U
 #endif
 #define OS_PROC_MAX_ARGS 32U
 #define OS_PROC_MAX_ARG_LENGTH 256U
-#endif
 /*
  * Interpreter stack for a program that neither asks for a size nor gets one
  * from its creator. Measured needs: 16 B for a trivial program, 0.5 KiB for a
@@ -208,11 +261,27 @@ typedef struct OsFsHooks
                              WmFunc** out);
     void (*save_task)(uint32_t task_id, OsSystemStream* stream);
     const char* (*restore_task)(uint32_t task_id, OsSystemStream* stream, uint8_t apply);
-#if OS_HAS_PROCESSES
     OsStatus (*program_from_path)(const char* path, OsProgram** out_program);
     void (*image_close)(OsFsImage* image);
-#endif
 } OsFsHooks;
+
+/*
+ * Paging and swapping's part in the rest of the kernel: there once a host
+ * sets a page store (os_page_store_set), NULL before and after; a build
+ * whose host sets none carries none of the page store, the swap or the
+ * interpreter's snapshots. A swapped-out task means it is there.
+ */
+typedef struct OsPageHooks
+{
+    void (*poll)(void);
+    int (*clean_one)(void);
+    void (*block_in)(WmMemory* memory);
+    OsStatus (*swap_in)(OsTaskHandle task);
+    int (*swap_out_one)(OsTaskHandle for_task);
+    OsStatus (*image_load)(const OsPageImage* image, WmRuntime* runtime, WmInstance* instance, WmResult* out_result);
+    void (*discard)(OsTaskHandle task);
+    void (*shutdown)(void);
+} OsPageHooks;
 
 typedef struct OsState
 {
@@ -228,6 +297,12 @@ typedef struct OsState
     OsImports* imports;
     /* The file system, once one is mounted (OsFsHooks). */
     const OsFsHooks* fs;
+    /* Paging and swapping, once a page store is set (OsPageHooks). */
+    const OsPageHooks* page;
+    /* Code stores, once one is added (OsCodeHooks). */
+    const OsCodeHooks* code;
+    /* Processes, once added (OsProcessHooks). */
+    const OsProcessHooks* proc;
     const OsLoader* loaders[OS_MAX_LOADERS];
     uint32_t loader_count;
     OsClockPort clock_port;
@@ -241,9 +316,6 @@ typedef struct OsState
     uint32_t next_event_group_id;
     uint32_t next_timer_id;
     uint64_t next_wait_sequence;
-#if OS_HAS_PROCESSES
-    uint32_t spawned_task_count;
-#endif
     uint32_t task_count;
     uint32_t ready_task_count;
     uint32_t waiting_task_count;
@@ -337,29 +409,15 @@ struct OsTask
     uint64_t fuel_used;
     /* Fuel a stop request took back during the current slice; it was not spent. */
     uint64_t fuel_taken_back;
+    /* The code image of the module it parsed for itself (not a program's): decision 11. */
+    OsCodeImage code;
 
-#if OS_HAS_PROCESSES
-    /* Process state for tasks started through os_task_spawn */
-    uint32_t parent_id;
+    /* Started through os_task_spawn: its process state; NULL for a task the host made. */
+    OsProcess* process;
+    /* The child it waits for (OS_TASK_WAIT_CHILD): any task may start children. */
     uint32_t wait_child_id;
-    uint8_t spawned;
-    uint8_t auto_reap;
-    uint8_t exit_collected;
-    uint8_t reap_pending;
-    /* The program the process runs, shared with its other processes; released with the task. */
-    OsProgram* program;
     /* The module came from the program. */
     uint8_t module_shared;
-#if OS_HAS_CODE_STORES
-    /* The code image of the module it parsed for itself (not shared): decision 11. */
-    OsCodeImage code;
-#endif
-    /* The path it was started by, which a saved system opens again. */
-    char* image_path;
-    char** argv;
-    uint32_t argc;
-    const char* default_argv[1];
-#endif
 
     /* Swapped out: the interpreter state is in swap storage, not RAM. */
     uint8_t swapped;
@@ -430,7 +488,6 @@ typedef struct OsImportLink
     const char* name;
     uint32_t name_length;
 } OsImportLink;
-#if OS_HAS_PROCESSES
 
 /*
  * A program processes run, loaded once and shared by all of them (program.c,
@@ -449,25 +506,11 @@ struct OsProgram
     uint32_t references;
     /* Parsed while one of them has an instance: the engine says when the last goes (decision 18). */
     WmModule* module;
-#if OS_HAS_CODE_STORES
     OsCodeImage code;
-#endif
 };
 
-#if OS_HAS_CODE_STORES
-enum
-{
-    OS_CODE_IMAGE_NONE = 0,   /* not looked for yet */
-    OS_CODE_IMAGE_MAPPED = 1, /* its module runs from its image */
-    OS_CODE_IMAGE_WANTED = 2, /* none found: to be written */
-    OS_CODE_IMAGE_NOT = 3     /* none can be: no room, or not predecoded */
-};
 /* The programs loaded now, linked through next. */
 OsProgram* os_programs(void);
-/* A module was just parsed from bytes: map its image from a store, or note it wants one. */
-void os_code_module_loaded(WmModule* module, const uint8_t* bytes, uint32_t size, OsCodeImage* image);
-void os_code_shutdown(void);
-#endif
 
 /* The loaded program with these bytes, taking one more reference; else NULL. */
 OsProgram* os_program_find(const uint8_t* bytes, uint32_t size);
@@ -483,7 +526,6 @@ OsStatus os_program_from_path(const char* path, OsProgram** out_program);
 void os_program_release(OsProgram* program);
 /* The program's module for an instance: parsed when no process has one; freed after the last instance of it. */
 WmResult os_program_module_take(OsProgram* program, WmModule** out_module);
-#endif
 
 /*
  * A copy of a buffer's bytes, with what writing it back takes; a kept one is
@@ -531,7 +573,6 @@ OsStatus os_read_app_metadata(const uint8_t* bytes, uint32_t size, OsAppMetadata
 uint32_t os_task_stack_bytes(OsTaskHandle task);
 uint32_t os_task_stack_peak(OsTaskHandle task);
 void os_swap_discard(OsTaskHandle task);
-void os_swap_forget_deliveries(OsTaskHandle task);
 void os_task_record_error(OsTaskHandle task);
 void os_queue_free_all(void);
 void os_mutex_free_all(void);
@@ -591,9 +632,6 @@ void os_clock_rearm(void);
 void os_set_task_ready(OsTaskHandle task);
 void os_set_task_waiting(OsTaskHandle task, uint32_t wake_tick_ms);
 void os_set_task_suspended(OsTaskHandle task);
-#if OS_HAS_PROCESSES
-void os_reap_processes(void);
-#endif
 void os_set_task_dead(OsTaskHandle task);
 void os_record_task_exit(OsTaskHandle task, OsTaskExitReason reason, uint32_t code);
 void os_request_task_stop(OsTaskHandle task);

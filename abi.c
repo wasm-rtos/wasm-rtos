@@ -8,7 +8,7 @@
  * when its process ends. docs/abi.md and wit/ describe the interfaces.
  */
 
-#include "os_internal.h"
+#include "os_kernel.h"
 #include "fs.h"
 
 #include "wasi.h"
@@ -863,7 +863,6 @@ static OS_HOST_FUNCTION(os_abi_wait_any)
  * proc
  * ------------------------------------------------------------------------ */
 
-#if OS_HAS_PROCESSES
 /* Copy argc (pointer, length) string pairs out of guest memory. */
 static int32_t os_abi_read_args(uint32_t address, uint32_t argc, char** out_storage, const char** out_args)
 {
@@ -940,7 +939,7 @@ static uint32_t os_abi_child_priority(uint32_t priority)
     return priority > own ? own : priority;
 }
 
-static OS_HOST_FUNCTION(os_abi_proc_spawn)
+OS_HOST_FUNCTION(os_abi_proc_spawn)
 {
     OS_HOST_RETURNS(int32_t);
     OS_HOST_ARG(uint32_t, bytes_address);
@@ -982,7 +981,7 @@ static OS_HOST_FUNCTION(os_abi_proc_spawn)
     OS_HOST_RETURN(os_abi_child_handle(status, child));
 }
 
-static OS_HOST_FUNCTION(os_abi_proc_spawn_path)
+OS_HOST_FUNCTION(os_abi_proc_spawn_path)
 {
     OS_HOST_RETURNS(int32_t);
     OS_HOST_ARG(uint32_t, path_address);
@@ -1019,7 +1018,7 @@ static OS_HOST_FUNCTION(os_abi_proc_spawn_path)
     OS_HOST_RETURN(os_abi_child_handle(status, child));
 }
 
-static OS_HOST_FUNCTION(os_abi_proc_wait)
+OS_HOST_FUNCTION(os_abi_proc_wait)
 {
     OS_HOST_RETURNS(int32_t);
     OS_HOST_ARG(int32_t, handle);
@@ -1042,7 +1041,7 @@ static OS_HOST_FUNCTION(os_abi_proc_wait)
     return os_guest_end();
 }
 
-static OS_HOST_FUNCTION(os_abi_proc_kill)
+OS_HOST_FUNCTION(os_abi_proc_kill)
 {
     OS_HOST_RETURNS(int32_t);
     OS_HOST_ARG(int32_t, handle);
@@ -1056,7 +1055,22 @@ static OS_HOST_FUNCTION(os_abi_proc_kill)
     OS_HOST_RETURN(hw_abi_error(os_child_kill(entry->id)));
 }
 
-#endif
+/* The calls above are the processes' (os_processes_add): linked only with them, and here unsupported without. */
+#define OS_ABI_PROC_CALL(NAME, CALL)                                                       \
+    static OS_HOST_FUNCTION(NAME)                                                          \
+    {                                                                                      \
+        if (g_os.proc == NULL)                                                             \
+        {                                                                                  \
+            OS_HOST_RETURNS(int32_t);                                                      \
+            OS_ABI_UNUSED();                                                               \
+            OS_HOST_RETURN(-WR_EUNSUPPORTED);                                              \
+        }                                                                                  \
+        return g_os.proc->CALL(runtime, os_host_user, os_host_slot, os_host_memory);       \
+    }
+OS_ABI_PROC_CALL(os_abi_proc_spawn_call, abi_spawn)
+OS_ABI_PROC_CALL(os_abi_proc_spawn_path_call, abi_spawn_path)
+OS_ABI_PROC_CALL(os_abi_proc_wait_call, abi_wait)
+OS_ABI_PROC_CALL(os_abi_proc_kill_call, abi_kill)
 
 static OS_HOST_FUNCTION(os_abi_proc_self)
 {
@@ -1071,22 +1085,9 @@ static OS_HOST_FUNCTION(os_abi_proc_parent)
     OS_HOST_RETURNS(int32_t);
     (void)os_host_slot;
     OS_ABI_UNUSED();
-#if OS_HAS_PROCESSES
     OS_HOST_RETURN((int32_t)os_current_parent_id());
-#else
-    OS_HOST_RETURN(0);
-#endif
 }
 
-#if !OS_HAS_PROCESSES
-/* Calls this build leaves out; the result slot is first whatever the parameters. */
-static OS_HOST_FUNCTION(os_abi_unsupported)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_ABI_UNUSED();
-    OS_HOST_RETURN(-WR_EUNSUPPORTED);
-}
-#endif
 
 /* ---------------------------------------------------------------------------
  * Linking
@@ -1138,19 +1139,12 @@ static const OsAbiImport g_abi_imports[] =
 
     { WR_MODULE("wait"), "any", "i(iii)", os_abi_wait_any, 0U },
 
-    /* Every call is linked; what the build leaves out returns -WR_EUNSUPPORTED. */
-#if OS_HAS_PROCESSES
-    { WR_MODULE("proc"), "spawn", "i(iiiiii)", os_abi_proc_spawn, 0U },
+    /* Every call is linked; without processes added (os_processes_add) these return -WR_EUNSUPPORTED. */
+    { WR_MODULE("proc"), "spawn", "i(iiiiii)", os_abi_proc_spawn_call, 0U },
     /* Without a file system mounted, -WR_EUNSUPPORTED (os_task_spawn_path). */
-    { WR_MODULE("proc"), "spawn-path", "i(iiiiii)", os_abi_proc_spawn_path, 0U },
-    { WR_MODULE("proc"), "wait", "i(ii)", os_abi_proc_wait, 0U },
-    { WR_MODULE("proc"), "kill", "i(i)", os_abi_proc_kill, 0U },
-#else
-    { WR_MODULE("proc"), "spawn", "i(iiiiii)", os_abi_unsupported, 0U },
-    { WR_MODULE("proc"), "spawn-path", "i(iiiiii)", os_abi_unsupported, 0U },
-    { WR_MODULE("proc"), "wait", "i(ii)", os_abi_unsupported, 0U },
-    { WR_MODULE("proc"), "kill", "i(i)", os_abi_unsupported, 0U },
-#endif
+    { WR_MODULE("proc"), "spawn-path", "i(iiiiii)", os_abi_proc_spawn_path_call, 0U },
+    { WR_MODULE("proc"), "wait", "i(ii)", os_abi_proc_wait_call, 0U },
+    { WR_MODULE("proc"), "kill", "i(i)", os_abi_proc_kill_call, 0U },
     { WR_MODULE("proc"), "self", "i()", os_abi_proc_self, 0U },
     { WR_MODULE("proc"), "parent", "i()", os_abi_proc_parent, 0U },
 };

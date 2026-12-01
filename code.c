@@ -11,7 +11,6 @@
 
 #include <string.h>
 
-#if OS_HAS_CODE_STORES
 
 /* "WRCI" */
 #define OS_CODE_MAGIC 0x49435257U
@@ -36,6 +35,11 @@ typedef struct OsCodeStoreSlot
 
 static OsCodeStoreSlot g_code_stores[OS_CODE_MAX_STORES];
 static uint32_t g_code_store_count;
+
+static void os_code_module_loaded(WmModule* module, const uint8_t* bytes, uint32_t size, OsCodeImage* image);
+static void os_code_shutdown(void);
+
+static const OsCodeHooks g_code_hooks = {os_code_module_loaded, os_code_store_write_pending, os_code_shutdown};
 
 static uint32_t os_code_align(const OsCodeStore* store, uint32_t offset)
 {
@@ -128,6 +132,7 @@ OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority)
         slot->images = 0U;
     }
     ++g_code_store_count;
+    g_os.code = &g_code_hooks;
     return OS_STATUS_OK;
 }
 
@@ -220,7 +225,7 @@ static int os_code_find(WmModule* module, const uint8_t* bytes, uint32_t size, O
     return 0;
 }
 
-void os_code_module_loaded(WmModule* module, const uint8_t* bytes, uint32_t size, OsCodeImage* image)
+static void os_code_module_loaded(WmModule* module, const uint8_t* bytes, uint32_t size, OsCodeImage* image)
 {
     if (module == NULL || g_code_store_count == 0U || image->state == OS_CODE_IMAGE_NOT)
     {
@@ -308,8 +313,8 @@ static int os_code_wants(const WmModule* module, const OsCodeImage* image)
 
 OsStatus os_code_store_write_pending(void)
 {
-    OsProgram* program;
     OsTaskHandle task;
+    OsProgram* program;
     for (program = os_programs(); program != NULL; program = program->next)
     {
         if (os_code_wants(program->module, &program->code))
@@ -330,10 +335,9 @@ OsStatus os_code_store_write_pending(void)
     return OS_STATUS_NO_READY_TASKS;
 }
 
-void os_code_shutdown(void)
+static void os_code_shutdown(void)
 {
     memset(g_code_stores, 0, sizeof(g_code_stores));
     g_code_store_count = 0U;
+    g_os.code = NULL;
 }
-
-#endif

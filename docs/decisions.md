@@ -2023,3 +2023,50 @@ loader as it is, `os_import_add_module`); services by their messages.
   68 checks.
 - Part (c), and Xtensa and AVR, measured when built.
 
+### Built (paging and swap)
+
+- Paging and swap join as the file system did: `os_page_store_set` sets
+  `g_os.page`, the calls the rest of the kernel makes (background reads
+  and writes polled, a frame cleaned ahead of need, a task's block back
+  in, a task swapped in or a task left alone out, a swapped task's state
+  read, what it kept dropped), and the page store's end clears it. A
+  swapped-out task means it is set: only a page store swaps one out.
+  With none set each of those calls did nothing; now none is made.
+- Cortex-M4, -O2, a host that only runs programs: 126.2 to 114.3 KB of
+  flash, 2.4 to 1.7 KB of static RAM; the page store, the swap and the
+  interpreter's snapshots (7.0 KB) are no longer linked. With a page
+  store set, 40 bytes of flash and 8 of RAM more. `os_task_save_snapshot`
+  and `os_system_save` still bring snapshots in when a host calls them.
+
+### Built (code stores)
+
+- `OS_HAS_CODE_STORES` goes (decision 11 built them only with processes
+  and predecoding): the first `os_code_store_add` sets `g_os.code`, the
+  calls the rest of the kernel makes (a module parsed, an image written
+  when nothing is ready, the stores' end). With none added each did
+  nothing; now none is made. Where the interpreter does not predecode,
+  an image is never wanted, as before.
+- Without processes a task the host made from its own bytes gets its
+  image too: its `OsCodeImage` (8 bytes) left the processes' fields.
+- Cortex-M4, -O2, a host that only runs programs: 114.3 to 111.9 KB of
+  flash; with a code store added, 72 bytes more than before.
+
+### Built (processes)
+
+- `OS_HAS_PROCESSES` goes: `os_processes_add()` sets `g_os.proc`, the
+  calls the rest of the kernel makes (dead tasks no one collects freed
+  between slices, a parent and children told of a death, a process's
+  state released, a program's module taken) and the guest's spawn,
+  spawn-path, wait and kill, which the ABI table reaches through it and
+  answers `-WR_EUNSUPPORTED` without. `os_task_spawn` answers
+  `OS_STATUS_UNSUPPORTED` without it.
+- A process's state (program, path, arguments, parent, reaping) is an
+  `OsProcess` only a spawned task has; `wait_child_id` stays in the task,
+  as any task may start children. The count of processes is the tasks
+  that have one, counted at a spawn: no counter to keep. `OsTask` on
+  Cortex-M4: 336 to 312 bytes.
+- A saved system keeps its layout: the processes' fields are there when
+  processes are added, as when they were built in.
+- Cortex-M4, -O2, a host that only runs programs: 111.9 to 109.4 KB of
+  flash; with processes added and a spawn, 256 bytes more than before.
+

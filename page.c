@@ -30,7 +30,7 @@
  * frames or state on it end).
  */
 
-#include "os_internal.h"
+#include "os_kernel.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -752,6 +752,11 @@ void os_page_poll(void)
     }
 }
 
+static const OsPageHooks g_page_hooks = {
+    os_page_poll, os_page_clean_one, os_page_block_in, os_task_swap_in, os_task_swap_out_one, os_page_image_load,
+    os_swap_discard, os_page_shutdown,
+};
+
 static WmPager os_pager = {NULL, os_page_reserve, os_page_room, os_page_write, os_page_read, os_page_drop, NULL, NULL, NULL, os_page_block};
 
 uint32_t os_page_ram_bytes(const OsPageStore* store)
@@ -872,6 +877,7 @@ OsStatus os_page_store_set(const OsPageStore* store)
     g_page.on = 1U;
     g_page.failed_slot = OS_PAGE_NO_SLOT;
     wm_set_pager(&os_pager);
+    g_os.page = &g_page_hooks;
     return OS_STATUS_OK;
 }
 
@@ -1267,4 +1273,5 @@ void os_page_shutdown(void)
     }
     free(g_page.pool);
     memset(&g_page, 0, sizeof(g_page));
+    g_os.page = NULL;
 }

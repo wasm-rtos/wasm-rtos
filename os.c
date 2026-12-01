@@ -83,13 +83,11 @@ uint32_t os_guest_args(const char* const** out_argv)
     static const char* default_argv[1];
     OsTaskHandle task = g_os.current_task;
 
-#if OS_HAS_PROCESSES
-    if (task != NULL && task->argv != NULL && task->argc > 0U)
+    if (task != NULL && task->process != NULL && task->process->argv != NULL && task->process->argc > 0U)
     {
-        *out_argv = (const char* const*)task->argv;
-        return task->argc;
+        *out_argv = (const char* const*)task->process->argv;
+        return task->process->argc;
     }
-#endif
     default_argv[0] = task != NULL ? task->name : "";
     *out_argv = default_argv;
     return 1U;
@@ -140,9 +138,6 @@ OsStatus os_init(void)
     g_os.next_event_group_id = 1U;
     g_os.next_timer_id = 1U;
     g_os.next_wait_sequence = 1U;
-#if OS_HAS_PROCESSES
-    g_os.spawned_task_count = 0U;
-#endif
     wm_set_store_growing(os_store_growing);
     g_os.initialized = 1U;
     os_clear_last_error();
@@ -195,10 +190,14 @@ void os_shutdown(void)
         g_os.fs->shutdown();
     }
     hw_drivers_shutdown();
-    os_page_shutdown();
-#if OS_HAS_CODE_STORES
-    os_code_shutdown();
-#endif
+    if (g_os.page != NULL)
+    {
+        g_os.page->shutdown();
+    }
+    if (g_os.code != NULL)
+    {
+        g_os.code->shutdown();
+    }
 
     memset(&g_os, 0, sizeof(g_os));
 }
@@ -431,17 +430,12 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
         out_usage->interpreter_peak_bytes = (uint32_t)wm_store_peak_bytes(task->store);
     }
 #endif
-#if OS_HAS_PROCESSES
     /* The kernel's copy of the program: shared with its other processes, reported for each. */
-    if (task->program != NULL)
+    if (task->process != NULL)
     {
-        out_usage->image_bytes = task->program->owned_bytes != NULL ? task->program->size : 0U;
-        if (task->program->file.copy != NULL)
-        {
-            out_usage->image_bytes = task->program->size;
-        }
+        const OsProgram* program = task->process->program;
+        out_usage->image_bytes = program->owned_bytes != NULL || program->file.copy != NULL ? program->size : 0U;
     }
-#endif
     out_usage->swap_bytes = task->swapped ? task->swap_image.bytes : 0U;
     if (os_task_kept_memory(task) != NULL)
     {
@@ -802,10 +796,9 @@ WmMemory* os_task_kept_memory(OsTaskHandle task)
  */
 static WmResult os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes, uint32_t wasm_size)
 {
-#if OS_HAS_PROCESSES
-    if (task->program != NULL)
+    if (task->process != NULL)
     {
-        WmResult result = os_program_module_take(task->program, &task->wasm_module);
+        WmResult result = g_os.proc->module_take(task->process->program, &task->wasm_module);
         if (result != NULL)
         {
             return result;
@@ -813,16 +806,13 @@ static WmResult os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes
         task->module_shared = 1U;
         return NULL;
     }
-#endif
     {
         /* The task's own: in its store, charged to it. */
         WmResult result = wm_module_load(&task->wasm_module, task->store, wasm_bytes, wasm_size);
-#if OS_HAS_CODE_STORES
-        if (result == NULL)
+        if (result == NULL && g_os.code != NULL)
         {
-            os_code_module_loaded(task->wasm_module, wasm_bytes, wasm_size, &task->code);
+            g_os.code->module_loaded(task->wasm_module, wasm_bytes, wasm_size, &task->code);
         }
-#endif
         return result;
     }
 }
@@ -956,12 +946,12 @@ OsStatus os_task_create_wasm(
         WmResult result = NULL;
         OsStatus status = os_task_build(task, wasm_bytes, wasm_size, entry_function_name, stack_size);
         if (status == OS_STATUS_OK && task->swapped && task->swap_image.count > 0U &&
-            (status = os_page_image_load(&task->swap_image, task->wasm_runtime, task->wasm_instance, &result)) !=
+            (status = g_os.page->image_load(&task->swap_image, task->wasm_runtime, task->wasm_instance, &result)) !=
                 OS_STATUS_OK)
         {
             os_set_last_error(task, "swap_in", result != NULL ? result : "cannot read its state", status);
         }
-        if (status != OS_STATUS_OUT_OF_MEMORY || !os_task_swap_out_one(task))
+        if (status != OS_STATUS_OUT_OF_MEMORY || g_os.page == NULL || !g_os.page->swap_out_one(task))
         {
             return status;
         }
@@ -1307,9 +1297,7 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
     task->wasm_instance = NULL;
     task->wasm_runtime = NULL;
     task->wasm_module = NULL;
-#if OS_HAS_PROCESSES
     task->module_shared = 0U;
-#endif
     free(task->wasm_results);
     task->wasm_results = NULL;
 }
