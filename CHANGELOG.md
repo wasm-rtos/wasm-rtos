@@ -2,11 +2,19 @@
 
 ## Unreleased
 
+- **Tasks' interpreter stacks grow as calls need** (wasm-rtos-vm decision
+  27): a task's stack starts at 512 bytes and grows up to the size it was
+  given. `OsTaskMemoryUsage.stack_limit_bytes` is that size;
+  `stack_bytes` is what the stack has now. The kernel no longer keeps a
+  pointer to the stack (it moves when it grows) nor fills it to find the
+  peak: the interpreter does.
 - **Making room needs no room the heap has not** (decision 19): a task's
   state goes to the store and back through a frame made as programs' are
   (wasm-rtos-vm `wm_frame_get`), the state read back gets room like the
   rest, the kernel no longer empties the code cache, and a running task
-  short of heap for its code waits (`wm_memory_wait`) instead of ending.
+  short of heap for its code waits (`wm_memory_wait`) instead of ending,
+  also at its first call. `os_memory_freed`: the host says it gave RAM
+  up, and the tasks waiting for it try again.
 - **Short of RAM, a task waits to come back instead of ending** (decision
   19): out of memory when a task is built (new, back from swap,
   restored), the code cache's records go, then a task left alone swaps

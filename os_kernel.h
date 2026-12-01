@@ -47,8 +47,6 @@ typedef struct OsCodeImage
 #ifndef OS_DEFAULT_STACK_SIZE
 #define OS_DEFAULT_STACK_SIZE (8U * 1024U)
 #endif
-/* Fill for unused interpreter stack, so the high-water mark can be found. */
-#define OS_STACK_PAINT 0xA5U
 /* Functions a trap's error text names at most. */
 #define OS_TRACE_FRAMES 8U
 /* Interpreter work units per scheduler slice; override at build time. */
@@ -306,7 +304,6 @@ struct OsTask
     uint32_t entry_arg_count;
 
     WmRuntime* wasm_runtime;
-    uint8_t* wasm_stack_base;
     WmModule* wasm_module;
     WmInstance* wasm_instance;
     WmFunc* wasm_entry_function;

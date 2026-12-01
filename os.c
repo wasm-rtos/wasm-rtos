@@ -443,6 +443,7 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
     }
 
     memset(out_usage, 0, sizeof(*out_usage));
+    out_usage->stack_limit_bytes = task->stack_size;
     if (task->wasm_runtime != NULL)
     {
         /* The interpreter keeps two guard slots around the stack. */
@@ -924,8 +925,6 @@ static OsStatus os_task_build(
     WmResult result = NULL;
     OsImportLink link;
     WmMemory* kept = NULL;
-    uint8_t* stack = NULL;
-    uint32_t stack_bytes = 0U;
 
     /* Everything the task makes in the interpreter is its store's (decision 18), as long as the task lives. */
     if (task->store == NULL && (task->store = wm_store_new(task)) == NULL)
@@ -935,15 +934,15 @@ static OsStatus os_task_build(
     /* Back from swap: the store kept the memory, and the program goes on from its state. */
     kept = task->swapped ? os_task_kept_memory(task) : NULL;
 
-    /* Frames: one per 64 bytes of stack, enough for calls that keep a few values each. */
+    /*
+     * At most: the stack starts small and grows as calls need (vm decision 27). Frames: one per 64 bytes of
+     * stack, enough for calls that keep a few values each.
+     */
     task->wasm_runtime = wm_runtime_new(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
     if (task->wasm_runtime == NULL)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
-    stack = wm_runtime_stack(task->wasm_runtime, &stack_bytes);
-    memset(stack, OS_STACK_PAINT, stack_bytes);
-    task->wasm_stack_base = stack;
 
     result = os_task_load_module(task, wasm_bytes, wasm_size);
     if (result != NULL)
@@ -1389,7 +1388,7 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
     /* RAM given up for good wakes those that wait for it; a swap-in that failed gave back only what it took. */
     if (!keep_memory || !task->swapped)
     {
-        os_memory_wait_end();
+        os_memory_freed();
     }
     task->wasm_instance = NULL;
     task->wasm_runtime = NULL;
@@ -1397,7 +1396,6 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
 #if OS_HAS_PROCESSES
     task->module_shared = 0U;
 #endif
-    task->wasm_stack_base = NULL;
     free(task->wasm_results);
     task->wasm_results = NULL;
 }

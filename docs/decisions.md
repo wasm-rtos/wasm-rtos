@@ -1684,7 +1684,8 @@ task out of RAM to make room for it.
   goes on where it stood. Any other failure (the page store's) ends it
   as before.
 - **Woken by RAM given up for good**: a task that ends, is deleted or
-  swaps out (`os_task_drop_wasm`). A swap-in that failed gave back only
+  swaps out (`os_task_drop_wasm`), or the host saying it gave some up
+  (`os_memory_freed`: a buffer of its own, the code cache trimmed). A swap-in that failed gave back only
   what it took and wakes no one, so two tasks short of room do not wake
   each other in turn.
 
@@ -1754,6 +1755,11 @@ As on paper.
   - A running task short of heap for its code waits (`wm_memory_wait`)
     instead of ending; the waiters are marked (`wait_bits`), woken by RAM
     given up, swapped out or not.
+  - A task short of heap for its function's code at its very first call
+    waits too (it ended: the interpreter stopped it only inside a call).
+  - The host gives RAM up too: `os_memory_freed` wakes the waiters (the
+    function that woke them already, made public); before, a task waited
+    until another one gave some up.
   - Left: where even the tail of the task to swap out finds no room (1592
     bytes asked, 1464 free) the asker waits, never ends; a reserve for
     making room is to be measured on the boards first.

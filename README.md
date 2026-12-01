@@ -429,6 +429,8 @@ OsStatus os_page_get_store_stats(const OsPageStore* store, OsPageStoreStats* out
 OsStatus os_task_swap_out(OsTaskHandle task);
 OsStatus os_task_swap_in(OsTaskHandle task);
 uint8_t  os_task_is_swapped(OsTaskHandle task);
+/* Short of RAM, a task waits until RAM is given up; the host says when it gave some up. */
+void     os_memory_freed(void);
 ```
 
 ### Code in flash
@@ -483,7 +485,8 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
 ```c
 typedef struct OsTaskMemoryUsage
 {
-    uint32_t stack_bytes;            /* interpreter value stack */
+    uint32_t stack_bytes;            /* interpreter value stack now: it grows as calls need */
+    uint32_t stack_limit_bytes;      /* what it may grow to: the size the task was given */
     uint32_t stack_peak_bytes;       /* the most of it the task has used, also after it ends */
     uint32_t linear_memory_bytes;    /* the program's linear memory, with spare room from memory.grow */
     uint32_t resident_memory_bytes;  /* the part of it in RAM now: all of it, or the pages touched when paged */

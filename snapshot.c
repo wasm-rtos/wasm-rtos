@@ -536,10 +536,10 @@ OsStatus os_task_swap_in(OsTaskHandle task)
         os_task_continue_from_snapshot(task);
     }
     task->swapped = 0U;
-    task->wasm_stack_base = wm_runtime_stack(task->wasm_runtime, NULL);
     if (task->swap_return_pending && task->swap_return_offset <= os_task_stack_bytes(task) - sizeof(uint32_t))
     {
-        memcpy(task->wasm_stack_base + task->swap_return_offset, &task->swap_return_value, sizeof(uint32_t));
+        memcpy(wm_runtime_stack(task->wasm_runtime, NULL) + task->swap_return_offset, &task->swap_return_value,
+               sizeof(uint32_t));
     }
     os_swap_forget_deliveries(task);
     os_swap_discard(task);
