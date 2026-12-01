@@ -215,9 +215,10 @@ OsStatus os_schedule(void)
         os_update_time_events();
     }
 
-#if OS_HAS_PROCESSES
-    os_reap_processes();
-#endif
+    if (g_os.proc != NULL)
+    {
+        g_os.proc->reap();
+    }
 
     task = os_select_next_ready_task();
     if (task == NULL)

@@ -2051,3 +2051,22 @@ loader as it is, `os_import_add_module`); services by their messages.
 - Cortex-M4, -O2, a host that only runs programs: 114.3 to 111.9 KB of
   flash; with a code store added, 72 bytes more than before.
 
+### Built (processes)
+
+- `OS_HAS_PROCESSES` goes: `os_processes_add()` sets `g_os.proc`, the
+  calls the rest of the kernel makes (dead tasks no one collects freed
+  between slices, a parent and children told of a death, a process's
+  state released, a program's module taken) and the guest's spawn,
+  spawn-path, wait and kill, which the ABI table reaches through it and
+  answers `-WR_EUNSUPPORTED` without. `os_task_spawn` answers
+  `OS_STATUS_UNSUPPORTED` without it.
+- A process's state (program, path, arguments, parent, reaping) is an
+  `OsProcess` only a spawned task has; `wait_child_id` stays in the task,
+  as any task may start children. The count of processes is the tasks
+  that have one, counted at a spawn: no counter to keep. `OsTask` on
+  Cortex-M4: 336 to 312 bytes.
+- A saved system keeps its layout: the processes' fields are there when
+  processes are added, as when they were built in.
+- Cortex-M4, -O2, a host that only runs programs: 111.9 to 109.4 KB of
+  flash; with processes added and a spawn, 256 bytes more than before.
+

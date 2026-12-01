@@ -22,7 +22,8 @@
 /* 3: a task's open files are always written, none without a file system (decision 20). */
 #define OS_SYSTEM_VERSION 3U
 #define OS_SYSTEM_FEATURE_PROCESSES 1U
-#define OS_SYSTEM_FEATURES (OS_HAS_PROCESSES ? OS_SYSTEM_FEATURE_PROCESSES : 0U)
+/* Processes are there once a host adds them: a system saved with them is read only where they are. */
+#define OS_SYSTEM_FEATURES (g_os.proc != NULL ? OS_SYSTEM_FEATURE_PROCESSES : 0U)
 /* Longest text a stream may hold: names, paths, error texts, arguments. */
 #define OS_SYSTEM_TEXT_MAX 4096U
 #define OS_SYSTEM_NO_TEXT 0xFFFFFFFFU
@@ -586,23 +587,15 @@ static void os_system_save_module(OsSystemStream* stream, OsTaskHandle task)
         os_system_put32(stream, OS_SYSTEM_MODULE_NONE);
         return;
     }
-#if OS_HAS_PROCESSES
-    if (task->spawned)
+    if (task->process != NULL)
     {
-        source = OS_SYSTEM_MODULE_BYTES;
-        if (task->image_path != NULL)
-        {
-            source = OS_SYSTEM_MODULE_PATH;
-        }
+        source = task->process->image_path != NULL ? OS_SYSTEM_MODULE_PATH : OS_SYSTEM_MODULE_BYTES;
     }
-#endif
     os_system_put32(stream, source);
-#if OS_HAS_PROCESSES
     if (source == OS_SYSTEM_MODULE_PATH)
     {
-        os_system_put_text(stream, task->image_path);
+        os_system_put_text(stream, task->process->image_path);
     }
-#endif
     os_system_put32(stream, task->wasm_size);
     os_system_put32(stream, os_system_module_hash(task->wasm_bytes, task->wasm_size));
     if (source == OS_SYSTEM_MODULE_BYTES)
@@ -692,19 +685,22 @@ static void os_system_save_task(OsSystemStream* stream, OsTaskHandle task)
         os_system_put_value(stream, &task->entry_return_values[index]);
     }
 
-#if OS_HAS_PROCESSES
-    os_system_put32(stream, task->parent_id);
-    os_system_put32(stream, task->wait_child_id);
-    os_system_put32(stream, task->spawned);
-    os_system_put32(stream, task->auto_reap);
-    os_system_put32(stream, task->exit_collected);
-    os_system_put32(stream, task->reap_pending);
-    os_system_put32(stream, task->argc);
-    for (index = 0U; index < task->argc; ++index)
+    if (g_os.proc != NULL)
     {
-        os_system_put_text(stream, task->argv[index]);
+        static const OsProcess none = {0};
+        const OsProcess* process = task->process != NULL ? task->process : &none;
+        os_system_put32(stream, process->parent_id);
+        os_system_put32(stream, task->wait_child_id);
+        os_system_put32(stream, task->process != NULL);
+        os_system_put32(stream, process->auto_reap);
+        os_system_put32(stream, process->exit_collected);
+        os_system_put32(stream, process->reap_pending);
+        os_system_put32(stream, process->argc);
+        for (index = 0U; index < process->argc; ++index)
+        {
+            os_system_put_text(stream, process->argv[index]);
+        }
     }
-#endif
 
     os_system_save_module(stream, task);
     /* A dead task's handles are closed; its files go with it. */
@@ -1169,28 +1165,30 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
             reason = "its module was not found";
         }
     }
+    else if (task->process == NULL)
+    {
+        /* Only a process's module was saved by its path or its bytes. */
+        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+    }
     else if (source == OS_SYSTEM_MODULE_PATH)
     {
-#if OS_HAS_PROCESSES
-        task->image_path = path;
+        OsProcess* process = task->process;
+        process->image_path = path;
         path = NULL;
         /* A process restored with others of its program shares it again; without a file system, it is lost. */
-        if (g_os.fs != NULL && g_os.fs->program_from_path(task->image_path, &task->program) == OS_STATUS_OK)
+        if (g_os.fs != NULL && g_os.fs->program_from_path(process->image_path, &process->program) == OS_STATUS_OK)
         {
-            bytes = task->program->bytes;
-            found_size = task->program->size;
+            bytes = process->program->bytes;
+            found_size = process->program->size;
         }
         else
         {
             reason = "its program file is gone";
         }
-#else
-        os_system_fail(stream, OS_STATUS_UNSUPPORTED);
-#endif
     }
     else
     {
-#if OS_HAS_PROCESSES
+        OsProcess* process = task->process;
         uint8_t* copy = (uint8_t*)malloc(size);
         if (copy == NULL)
         {
@@ -1205,19 +1203,16 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
             {
                 free(copy);
             }
-            else if (os_program_adopt(copy, size, &task->program) != OS_STATUS_OK)
+            else if (os_program_adopt(copy, size, &process->program) != OS_STATUS_OK)
             {
                 reason = "out of memory for its module";
             }
             else
             {
-                bytes = task->program->bytes;
+                bytes = process->program->bytes;
                 found_size = size;
             }
         }
-#else
-        os_system_fail(stream, OS_STATUS_UNSUPPORTED);
-#endif
     }
     free(path);
     if (!os_system_ok(stream) || reason != NULL)
@@ -1446,64 +1441,87 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         os_system_get_value(stream, &task->entry_return_values[index]);
     }
 
-#if OS_HAS_PROCESSES
-    task->parent_id = os_system_get32(stream);
-    task->wait_child_id = os_system_get32(stream);
-    task->spawned = (uint8_t)os_system_get_max(stream, 1U);
-    task->auto_reap = (uint8_t)os_system_get_max(stream, 1U);
-    task->exit_collected = (uint8_t)os_system_get_max(stream, 1U);
-    task->reap_pending = (uint8_t)os_system_get_max(stream, 1U);
-    g_os.spawned_task_count += task->spawned;
-    task->argc = os_system_get_max(stream, OS_PROC_MAX_ARGS);
-    if (os_system_ok(stream))
+    if (g_os.proc != NULL)
     {
-        char* arguments[OS_PROC_MAX_ARGS];
-        uint32_t read = 0U;
-        for (read = 0U; read < task->argc && os_system_ok(stream); ++read)
+        uint32_t parent_id = os_system_get32(stream);
+        uint8_t spawned = 0U;
+        uint8_t flags[3];
+        uint32_t argc = 0U;
+        task->wait_child_id = os_system_get32(stream);
+        spawned = (uint8_t)os_system_get_max(stream, 1U);
+        for (index = 0U; index < 3U; ++index)
         {
-            arguments[read] = os_system_get_text(stream);
-            if (arguments[read] == NULL)
-            {
-                os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
-            }
+            flags[index] = (uint8_t)os_system_get_max(stream, 1U);
         }
-        if (os_system_ok(stream) && task->argc > 0U)
+        argc = os_system_get_max(stream, OS_PROC_MAX_ARGS);
+        /* A task the host made has none of a process's state. */
+        if (!spawned && (parent_id != 0U || flags[0] != 0U || flags[1] != 0U || flags[2] != 0U || argc != 0U))
         {
-            /* One block, as os_task_spawn packs it: pointers, then the texts. */
-            size_t total = (size_t)(task->argc + 1U) * sizeof(char*);
-            char* cursor = NULL;
-            for (index = 0U; index < task->argc; ++index)
-            {
-                total += strlen(arguments[index]) + 1U;
-            }
-            task->argv = (char**)malloc(total);
-            if (task->argv == NULL)
+            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        }
+        if (spawned && os_system_ok(stream))
+        {
+            task->process = (OsProcess*)calloc(1U, sizeof(OsProcess));
+            if (task->process == NULL)
             {
                 os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
             }
             else
             {
-                cursor = (char*)(task->argv + task->argc + 1U);
-                for (index = 0U; index < task->argc; ++index)
-                {
-                    size_t length = strlen(arguments[index]) + 1U;
-                    memcpy(cursor, arguments[index], length);
-                    task->argv[index] = cursor;
-                    cursor += length;
-                }
-                task->argv[task->argc] = NULL;
+                task->process->parent_id = parent_id;
+                task->process->auto_reap = flags[0];
+                task->process->exit_collected = flags[1];
+                task->process->reap_pending = flags[2];
             }
         }
-        for (index = 0U; index < read; ++index)
+        if (os_system_ok(stream))
         {
-            free(arguments[index]);
-        }
-        if (task->argv == NULL)
-        {
-            task->argc = 0U;
+            char* arguments[OS_PROC_MAX_ARGS];
+            uint32_t read = 0U;
+            for (read = 0U; read < argc && os_system_ok(stream); ++read)
+            {
+                arguments[read] = os_system_get_text(stream);
+                if (arguments[read] == NULL)
+                {
+                    os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+                }
+            }
+            if (os_system_ok(stream) && argc > 0U)
+            {
+                /* One block, as os_task_spawn packs it: pointers, then the texts. */
+                size_t total = (size_t)(argc + 1U) * sizeof(char*);
+                char** argv = NULL;
+                char* cursor = NULL;
+                for (index = 0U; index < argc; ++index)
+                {
+                    total += strlen(arguments[index]) + 1U;
+                }
+                argv = (char**)malloc(total);
+                if (argv == NULL)
+                {
+                    os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+                }
+                else
+                {
+                    cursor = (char*)(argv + argc + 1U);
+                    for (index = 0U; index < argc; ++index)
+                    {
+                        size_t length = strlen(arguments[index]) + 1U;
+                        memcpy(cursor, arguments[index], length);
+                        argv[index] = cursor;
+                        cursor += length;
+                    }
+                    argv[argc] = NULL;
+                    task->process->argv = argv;
+                    task->process->argc = argc;
+                }
+            }
+            for (index = 0U; index < read; ++index)
+            {
+                free(arguments[index]);
+            }
         }
     }
-#endif
     if (!os_system_ok(stream))
     {
         return;
@@ -1604,9 +1622,6 @@ static void os_system_clear(OsSystemStream* stream, uint32_t tick_ms, uint64_t t
     g_os.next_timer_id = 1U;
     g_os.next_wait_sequence = 1U;
     g_os.timer_count = 0U;
-#if OS_HAS_PROCESSES
-    g_os.spawned_task_count = 0U;
-#endif
     g_os.tick_ms = tick_ms;
     g_os.tick_ms_extended = tick_ms_extended;
     os_recalculate_task_counters();

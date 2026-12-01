@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Processes are there once a host adds them** (decision 20):
+  `OS_HAS_PROCESSES` is gone; a host calls `os_processes_add()` after
+  `os_init`. Without it `os_task_spawn` and `os_task_spawn_path` answer
+  `OS_STATUS_UNSUPPORTED`, the guest's `proc` spawn, spawn-path, wait and
+  kill `-WR_EUNSUPPORTED` (as a build without processes did), and a
+  build carries none of them (Cortex-M4: 2.5 KB less flash for a host
+  that only runs programs; with processes, 256 bytes more). A process's
+  state is apart from its task, only for tasks started so: a task is 24
+  bytes smaller on a 32-bit chip. A saved system is as before.
 - **Code stores are there once a host adds one** (decision 20):
   `OS_HAS_CODE_STORES` is gone; `os_code_store_add` sets the calls the
   rest of the kernel makes to them, so a build whose host adds none

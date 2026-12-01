@@ -314,7 +314,6 @@ static int os_code_wants(const WmModule* module, const OsCodeImage* image)
 OsStatus os_code_store_write_pending(void)
 {
     OsTaskHandle task;
-#if OS_HAS_PROCESSES
     OsProgram* program;
     for (program = os_programs(); program != NULL; program = program->next)
     {
@@ -324,17 +323,10 @@ OsStatus os_code_store_write_pending(void)
             return OS_STATUS_OK;
         }
     }
-#endif
     /* Tasks the host made from its own bytes parse their own modules (decision 9). */
     for (task = g_os.task_list; task != NULL; task = task->next)
     {
-#if OS_HAS_PROCESSES
-        if (task->module_shared)
-        {
-            continue;
-        }
-#endif
-        if (os_code_wants(task->wasm_module, &task->code))
+        if (!task->module_shared && os_code_wants(task->wasm_module, &task->code))
         {
             os_code_write_image(task->wasm_module, task->wasm_bytes, task->wasm_size, &task->code);
             return OS_STATUS_OK;

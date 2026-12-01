@@ -13,8 +13,6 @@
 
 #include "os_kernel.h"
 
-#if OS_HAS_PROCESSES
-
 static OsProgram* g_programs;
 
 static OsProgram* os_program_retain(OsProgram* program)
@@ -205,12 +203,3 @@ uint32_t os_get_program_count(void)
     }
     return count;
 }
-
-#else
-
-uint32_t os_get_program_count(void)
-{
-    return 0U;
-}
-
-#endif

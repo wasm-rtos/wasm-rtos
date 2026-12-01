@@ -8,15 +8,12 @@
 #include "hw/hw_host.h"
 
 /*
- * Build options (define to 0 to leave a feature out of the image):
- *   OS_HAS_PROCESSES  os_task_spawn() and the guest proc interface
- * The file system is there once a host mounts one (fs.h); WASI is added by a call (os_import_add(&os_wasi)), as any table of imports.
- * Off unless defined to 1:
+ * What a host uses it adds by a call, and a build carries only that: WASI
+ * and other imports (os_import_add), a file system (os_fs_mount, fs.h),
+ * processes (os_processes_add), page stores and code stores.
+ * Build option, off unless defined to 1:
  *   OS_HAS_MEMORY_ACCOUNTING  all interpreter memory per task in os_task_get_memory_usage
  */
-#ifndef OS_HAS_PROCESSES
-#define OS_HAS_PROCESSES 1
-#endif
 #ifndef OS_HAS_MEMORY_ACCOUNTING
 #define OS_HAS_MEMORY_ACCOUNTING 0
 #endif
@@ -396,7 +393,13 @@ OsStatus os_loader_add(const OsLoader* loader);
 
 OsStatus os_task_delete(OsTaskHandle task);
 
-#if OS_HAS_PROCESSES
+/*
+ * Processes: programs started at run time, by the host (os_task_spawn) or
+ * by programs through the guest proc interface. After os_init; without
+ * this call os_task_spawn answers OS_STATUS_UNSUPPORTED and the guest's
+ * spawn, wait and kill -WR_EUNSUPPORTED, and a build carries none of them.
+ */
+void os_processes_add(void);
 /*
  * Start a WebAssembly program as a new process, like an executable loader.
  * The module bytes and argv are copied, so the caller may release them
@@ -454,7 +457,6 @@ OsStatus os_task_spawn_path(
     uint32_t priority,
     uint32_t stack_size
 );
-#endif
 OsStatus os_task_delay_ms(uint32_t delay_ms);
 /*
  * Wake a task blocked by a delay or synchronization wait. Blocking imports

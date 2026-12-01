@@ -94,7 +94,6 @@ board's devices (`hw/docs/porting.md`).
 
 | Option | Default | Effect |
 |---|---|---|
-| `OS_HAS_PROCESSES` | 1 | `os_task_spawn*` and the guest `proc` interface (without it, `proc` calls return `-WR_EUNSUPPORTED`) |
 | `OS_FS_MAX_MOUNTS` | 8 | mount points |
 | `OS_FS_MAX_FILES` | 16 | open files per process |
 | `OS_HAS_MEMORY_ACCOUNTING` | 0 | full per-task interpreter memory in `os_task_get_memory_usage` |
@@ -104,8 +103,13 @@ board's devices (`hw/docs/porting.md`).
 | `OS_TASK_SLICE_FUEL` | 10000 | interpreter work per scheduler slice |
 | `OS_DEFAULT_STACK_SIZE` | 8 KiB | interpreter stack when neither creator nor program picks one |
 
-The file system is there once a host mounts one (`os_fs_mount`); a build
-whose host mounts none carries none of it (decision 20). It needs 32-bit
+What a host uses it adds by a call, and a build carries only that
+(decision 20): the file system once a host mounts one (`os_fs_mount`),
+processes once it calls `os_processes_add()` (without it `os_task_spawn*`
+answer `OS_STATUS_UNSUPPORTED` and the guest's `proc` spawn, wait and kill
+`-WR_EUNSUPPORTED`), paging and swap once it sets a page store
+(`os_page_store_set`), code images once it adds a code store
+(`os_code_store_add`). It needs 32-bit
 pointers: a host on an 8-bit chip mounts none.
 
 ### Devices
@@ -241,6 +245,8 @@ OsStatus os_task_create(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wa
 OsStatus os_task_create_with_args(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
                                   const char* entry_function_name, OsValue* entry_args, uint32_t entry_arg_count,
                                   const char* task_name, uint32_t stack_size, uint32_t priority);
+/* Processes: after os_init; without it the calls below answer OS_STATUS_UNSUPPORTED. */
+void os_processes_add(void);
 /* A process, with arguments: from bytes, or from a file (its processes share one program). */
 OsStatus os_task_spawn(OsTaskHandle* out_task, const uint8_t* wasm_bytes, uint32_t wasm_size,
                        const char* const* argv, uint32_t argc, uint32_t priority, uint32_t stack_size);
