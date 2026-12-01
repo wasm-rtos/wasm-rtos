@@ -167,6 +167,7 @@ os_host_write32
 os_host_write64
 os_init
 os_loader_add
+os_memory_freed
 os_output_port_set
 os_page_get_stats
 os_page_get_store_stats
