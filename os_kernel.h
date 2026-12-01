@@ -214,6 +214,24 @@ typedef struct OsFsHooks
 #endif
 } OsFsHooks;
 
+/*
+ * Paging and swapping's part in the rest of the kernel: there once a host
+ * sets a page store (os_page_store_set), NULL before and after; a build
+ * whose host sets none carries none of the page store, the swap or the
+ * interpreter's snapshots. A swapped-out task means it is there.
+ */
+typedef struct OsPageHooks
+{
+    void (*poll)(void);
+    int (*clean_one)(void);
+    void (*block_in)(WmMemory* memory);
+    OsStatus (*swap_in)(OsTaskHandle task);
+    int (*swap_out_one)(OsTaskHandle for_task);
+    OsStatus (*image_load)(const OsPageImage* image, WmRuntime* runtime, WmInstance* instance, WmResult* out_result);
+    void (*discard)(OsTaskHandle task);
+    void (*shutdown)(void);
+} OsPageHooks;
+
 typedef struct OsState
 {
     OsTaskHandle task_list;
@@ -228,6 +246,8 @@ typedef struct OsState
     OsImports* imports;
     /* The file system, once one is mounted (OsFsHooks). */
     const OsFsHooks* fs;
+    /* Paging and swapping, once a page store is set (OsPageHooks). */
+    const OsPageHooks* page;
     const OsLoader* loaders[OS_MAX_LOADERS];
     uint32_t loader_count;
     OsClockPort clock_port;
@@ -531,7 +551,6 @@ OsStatus os_read_app_metadata(const uint8_t* bytes, uint32_t size, OsAppMetadata
 uint32_t os_task_stack_bytes(OsTaskHandle task);
 uint32_t os_task_stack_peak(OsTaskHandle task);
 void os_swap_discard(OsTaskHandle task);
-void os_swap_forget_deliveries(OsTaskHandle task);
 void os_task_record_error(OsTaskHandle task);
 void os_queue_free_all(void);
 void os_mutex_free_all(void);

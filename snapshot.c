@@ -287,11 +287,6 @@ void os_tasks_end_on_slots(uint32_t first, uint32_t count, const char* error)
     os_recalculate_task_counters();
 }
 
-void os_swap_forget_deliveries(OsTaskHandle task)
-{
-    task->swap_return_pending = 0U;
-}
-
 OsStatus os_output_port_set(const OsOutputPort* port)
 {
     if (port == NULL)
@@ -541,7 +536,7 @@ OsStatus os_task_swap_in(OsTaskHandle task)
         memcpy(wm_runtime_stack(task->wasm_runtime, NULL) + task->swap_return_offset, &task->swap_return_value,
                sizeof(uint32_t));
     }
-    os_swap_forget_deliveries(task);
+    task->swap_return_pending = 0U;
     os_swap_discard(task);
     os_clear_last_error();
     return OS_STATUS_OK;

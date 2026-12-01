@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Paging and swap are there once a host sets a page store** (decision
+  20): `os_page_store_set` sets the calls the scheduler makes to them, so
+  a build whose host sets none carries none of the page store, the swap
+  or the interpreter's snapshots (Cortex-M4: 11.9 KB less flash and
+  0.6 KB less static RAM for a host that only runs programs; with a page
+  store, 40 bytes more).
 - **What programs import is added by a call** (decision 20): tables of
   functions under a module name, in flash, added after `os_init` by
   `os_import_add` (`OsImport`, `OsImports`, `OS_IMPORTS`) and asked in

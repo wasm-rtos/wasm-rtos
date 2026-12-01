@@ -737,11 +737,13 @@ void os_task_free(OsTaskHandle task)
     }
 
     os_task_drop_wasm(task, 0U);
-    os_swap_discard(task);
+    if (g_os.page != NULL)
+    {
+        g_os.page->discard(task);
+    }
     /* Nothing of the task is left in it now. */
     wm_store_free(task->store);
     task->store = NULL;
-    os_swap_forget_deliveries(task);
     os_abi_release_task(task);
     os_clear_task_wait(task);
     os_task_free_entry_args(task);

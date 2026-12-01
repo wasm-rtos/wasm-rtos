@@ -195,7 +195,10 @@ void os_shutdown(void)
         g_os.fs->shutdown();
     }
     hw_drivers_shutdown();
-    os_page_shutdown();
+    if (g_os.page != NULL)
+    {
+        g_os.page->shutdown();
+    }
 #if OS_HAS_CODE_STORES
     os_code_shutdown();
 #endif
@@ -956,12 +959,12 @@ OsStatus os_task_create_wasm(
         WmResult result = NULL;
         OsStatus status = os_task_build(task, wasm_bytes, wasm_size, entry_function_name, stack_size);
         if (status == OS_STATUS_OK && task->swapped && task->swap_image.count > 0U &&
-            (status = os_page_image_load(&task->swap_image, task->wasm_runtime, task->wasm_instance, &result)) !=
+            (status = g_os.page->image_load(&task->swap_image, task->wasm_runtime, task->wasm_instance, &result)) !=
                 OS_STATUS_OK)
         {
             os_set_last_error(task, "swap_in", result != NULL ? result : "cannot read its state", status);
         }
-        if (status != OS_STATUS_OUT_OF_MEMORY || !os_task_swap_out_one(task))
+        if (status != OS_STATUS_OUT_OF_MEMORY || g_os.page == NULL || !g_os.page->swap_out_one(task))
         {
             return status;
         }

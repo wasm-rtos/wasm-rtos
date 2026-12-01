@@ -2023,3 +2023,18 @@ loader as it is, `os_import_add_module`); services by their messages.
   68 checks.
 - Part (c), and Xtensa and AVR, measured when built.
 
+### Built (paging and swap)
+
+- Paging and swap join as the file system did: `os_page_store_set` sets
+  `g_os.page`, the calls the rest of the kernel makes (background reads
+  and writes polled, a frame cleaned ahead of need, a task's block back
+  in, a task swapped in or a task left alone out, a swapped task's state
+  read, what it kept dropped), and the page store's end clears it. A
+  swapped-out task means it is set: only a page store swaps one out.
+  With none set each of those calls did nothing; now none is made.
+- Cortex-M4, -O2, a host that only runs programs: 126.2 to 114.3 KB of
+  flash, 2.4 to 1.7 KB of static RAM; the page store, the swap and the
+  interpreter's snapshots (7.0 KB) are no longer linked. With a page
+  store set, 40 bytes of flash and 8 of RAM more. `os_task_save_snapshot`
+  and `os_system_save` still bring snapshots in when a host calls them.
+
