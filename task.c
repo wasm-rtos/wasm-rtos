@@ -83,21 +83,10 @@ uint32_t os_task_stack_bytes(OsTaskHandle task)
     return bytes;
 }
 
-/* Highest byte of the interpreter stack the task has written. */
+/* Highest byte of the interpreter stack the task has written, its runtimes before this one too. */
 uint32_t os_task_stack_peak(OsTaskHandle task)
 {
-    const uint8_t* stack = NULL;
-    uint32_t top = 0U;
-
-    if (task->wasm_runtime == NULL)
-    {
-        return task->stack_peak_bytes;
-    }
-    stack = wm_runtime_stack(task->wasm_runtime, &top);
-    while (top > task->stack_peak_bytes && stack[top - 1U] == OS_STACK_PAINT)
-    {
-        --top;
-    }
+    uint32_t top = task->wasm_runtime != NULL ? wm_runtime_stack_peak(task->wasm_runtime) : 0U;
     if (top > task->stack_peak_bytes)
     {
         task->stack_peak_bytes = top;

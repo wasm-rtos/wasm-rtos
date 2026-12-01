@@ -498,19 +498,17 @@ void os_clear_queue_wait(OsTaskHandle task)
 OsStatus os_prepare_wait_return(OsTaskHandle task, uint32_t* raw_return)
 {
     uint8_t* stack_start = NULL;
-    uint8_t* stack_end = NULL;
+    uint32_t stack_bytes = 0U;
     uint8_t* return_address = (uint8_t*)raw_return;
 
-    if (task == NULL || raw_return == NULL || task->wasm_runtime == NULL ||
-        task->wasm_stack_base == NULL)
+    if (task == NULL || raw_return == NULL || task->wasm_runtime == NULL)
     {
         return OS_STATUS_INVALID_ARGUMENT;
     }
 
-    stack_start = task->wasm_stack_base;
-    stack_end = stack_start + os_task_stack_bytes(task);
-    if (return_address < stack_start ||
-        return_address + sizeof(uint32_t) > stack_end)
+    /* The stack as it is now: it moves when it grows (wm_runtime_stack), so the place is kept as an offset. */
+    stack_start = wm_runtime_stack(task->wasm_runtime, &stack_bytes);
+    if (return_address < stack_start || return_address + sizeof(uint32_t) > stack_start + stack_bytes)
     {
         return OS_STATUS_OUT_OF_BOUNDS;
     }
@@ -534,7 +532,7 @@ void os_clear_wait_return(OsTaskHandle task)
 static void os_write_wait_return(OsTaskHandle task, uint32_t value)
 {
     uint8_t* stack_start = NULL;
-    uint32_t* return_slot = NULL;
+    uint32_t stack_bytes = 0U;
 
     if (task != NULL && task->swapped && task->wait_has_return_slot)
     {
@@ -545,22 +543,17 @@ static void os_write_wait_return(OsTaskHandle task, uint32_t value)
         return;
     }
 
-    if (task == NULL || !task->wait_has_return_slot ||
-        task->wasm_runtime == NULL || task->wasm_stack_base == NULL)
+    if (task == NULL || !task->wait_has_return_slot || task->wasm_runtime == NULL)
     {
         return;
     }
 
-    if (os_task_stack_bytes(task) < sizeof(uint32_t) ||
-        task->wait_return_offset >
-        os_task_stack_bytes(task) - sizeof(uint32_t))
+    stack_start = wm_runtime_stack(task->wasm_runtime, &stack_bytes);
+    if (stack_bytes < sizeof(uint32_t) || task->wait_return_offset > stack_bytes - sizeof(uint32_t))
     {
         return;
     }
-
-    stack_start = task->wasm_stack_base;
-    return_slot = (uint32_t*)(stack_start + task->wait_return_offset);
-    *return_slot = value;
+    memcpy(stack_start + task->wait_return_offset, &value, sizeof(uint32_t));
 }
 
 static void os_update_time_events(void)
@@ -708,6 +701,7 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
         /* No room even after some was made: it waits, swapped out, for RAM a task gives up (decision 19). */
         if (status == OS_STATUS_OUT_OF_MEMORY && os_page_wait_begin(task) == OS_STATUS_OK)
         {
+            task->wait_bits = 1U;
             os_clear_last_error();
             return OS_TASK_RUN_SUSPENDED;
         }
@@ -722,7 +716,6 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
         return OS_TASK_RUN_ERROR;
     }
 
-    task->wasm_stack_base = wm_runtime_stack(task->wasm_runtime, NULL);
     /* Paged while RAM was short: one block again, at full speed, when it has room. */
     if (task->wasm_started && task->wasm_instance != NULL)
     {
@@ -787,9 +780,25 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
         return OS_TASK_RUN_FUEL_EXHAUSTED;
     }
 
-    /* The program touched a frame the page store reads in the background: it waits, the access runs again. */
-    if (result == wm_page_wait && os_page_wait_begin(task) == OS_STATUS_OK)
+    /*
+     * No heap for its code: a task left alone leaves RAM for it first, as for a task coming back from swap, and it
+     * tries again in its next slice (decision 19).
+     */
+    if (result == wm_memory_wait && os_task_swap_out_one(task))
     {
+        os_clear_last_error();
+        g_os.preempt_requested = 0U;
+        task->wasm_needs_resume = 1U;
+        return OS_TASK_RUN_FUEL_EXHAUSTED;
+    }
+
+    /*
+     * The program touched a frame the page store reads in the background, or found no heap for its code: it
+     * waits, for the read or for RAM a task gives up (decision 19, wait_bits), and goes on where it stood.
+     */
+    if ((result == wm_page_wait || result == wm_memory_wait) && os_page_wait_begin(task) == OS_STATUS_OK)
+    {
+        task->wait_bits = result == wm_memory_wait;
         os_clear_last_error();
         g_os.preempt_requested = 0U;
         task->wasm_needs_resume = 1U;
@@ -1013,14 +1022,15 @@ void os_page_wait_end(uint32_t task_id)
     os_recalculate_task_counters();
 }
 
-void os_swapped_wait_end(void)
+/* Tasks waiting for memory (wait_bits set in their page wait) try again (decision 19). */
+void os_memory_freed(void)
 {
     OsTaskHandle task = NULL;
     uint8_t woke = 0U;
 
     for (task = g_os.task_list; task != NULL; task = task->next)
     {
-        if (task->swapped && task->state == OS_TASK_WAITING && task->wait_type == OS_TASK_WAIT_PAGE)
+        if (task->state == OS_TASK_WAITING && task->wait_type == OS_TASK_WAIT_PAGE && task->wait_bits)
         {
             os_complete_task_wait(task, OS_STATUS_OK, 0U);
             woke = 1U;

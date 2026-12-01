@@ -199,8 +199,6 @@ void os_page_poll(void);
 /* A task waits for a frame read in the background, from the end of its slice; then it goes on. */
 OsStatus os_page_wait_begin(OsTaskHandle task);
 void os_page_wait_end(uint32_t task_id);
-/* RAM given up for good: tasks swapped out that found no room to come back try again (decision 19). */
-void os_swapped_wait_end(void);
 /*
  * The memory of another task, in one block, leaves RAM whole
  * (wm_memory_block_out): only a task between two slices (started, not

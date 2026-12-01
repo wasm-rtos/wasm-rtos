@@ -1669,18 +1669,25 @@ task out of RAM to make room for it.
   store kept if it has one. The three retries inside the build go: one
   loop covers the runtime, the module, the instance, a loader's build and
   the state read back, for a new task, a swap-in and a restore alike.
-- **Making room** (`os_make_room`): the code cache's records go first
-  (only those not on a call stack; it counts only if some went); then a
-  task left alone swaps out: one that waits with no deadline or one
-  `OS_PAGE_CLEAN_COLD_MS` away or more (the rule decision 13 writes
-  ahead by, now one function), not for a frame or a transfer, of a
-  priority not above the one asking.
+- **Making room**: a task left alone swaps out (`os_task_swap_out_one`):
+  one that waits with no deadline or one `OS_PAGE_CLEAN_COLD_MS` away or
+  more (the rule decision 13 writes ahead by, now one function), not for
+  a frame or a transfer, of a priority not above the one asking. The code
+  cache is the interpreter's: it gives up records one at a time for what
+  it makes, the kernel does not empty it (as first built it did; see
+  Built).
 - **With still no room, the task waits**: swapped out, in the wait it
-  has for a frame read in the background (`OS_TASK_WAIT_PAGE`), from
-  where it runs its swap-in again. Any other failure (the page store's)
-  ends it as before.
+  has for a frame read in the background (`OS_TASK_WAIT_PAGE`, marked as
+  a wait for memory), from where it runs its swap-in again. A running
+  task the interpreter stops for want of heap for its code
+  (`wm_memory_wait`, wasm-rtos-vm decision 26) first swaps a task left
+  alone out and tries again in its next slice, as a task coming back
+  does; with none to swap out it waits the same way and goes on where it
+  stood. Any other failure (the page store's) ends it
+  as before.
 - **Woken by RAM given up for good**: a task that ends, is deleted or
-  swaps out (`os_task_drop_wasm`). A swap-in that failed gave back only
+  swaps out (`os_task_drop_wasm`), or the host saying it gave some up
+  (`os_memory_freed`: a buffer of its own, the code cache trimmed). A swap-in that failed gave back only
   what it took and wakes no one, so two tasks short of room do not wake
   each other in turn.
 
@@ -1735,6 +1742,38 @@ As on paper.
   `task_swap` checks it with a program calling through a table.
 - Lines: 107 in, 62 out in the kernel's sources (`os_internal.h` too),
   comments and braces counted.
+- Changed after the growing stack's checks (wasm-rtos-vm 27) showed
+  where making room itself needed room the heap had not:
+  - The state written and read back through a frame made as programs'
+    are (`wm_frame_get`, wasm-rtos-vm decision 26), not a buffer from
+    the heap: the Black Pill refused `malloc 4096` with 2280 bytes free.
+  - The state read back inside the loop that makes room, not after it:
+    short of heap there, the task waited and nothing made room.
+  - The code cache is no longer emptied first: swapping a task out writes
+    its snapshot, which needs its function's tail, which the interpreter
+    makes by giving up other records; an emptied cache had none to give
+    (7 of 28 limits waited and 2 running tasks ended; with it left to the
+    interpreter 4 waited).
+  - A running task short of heap for its code waits (`wm_memory_wait`)
+    instead of ending; the waiters are marked (`wait_bits`), woken by RAM
+    given up, swapped out or not.
+  - A task short of heap for its function's code at its very first call
+    waits too (it ended: the interpreter stopped it only inside a call).
+  - The host gives RAM up too: `os_memory_freed` wakes the waiters (the
+    function that woke them already, made public); before, a task waited
+    until another one gave some up.
+  - Left: where even the tail of the task to swap out finds no room (1592
+    bytes asked, 1464 free) the asker waits, never ends; a reserve for
+    making room is to be measured on the boards first.
+  - 2026-12-01, reviewed before 1.0 (the user: «плата зависала мне такое
+    нельзя допустить в версии 1.0»): a receiver waiting for ever beside a
+    sleeper, the heap held from 0 to 12 KB free in steps of 256 bytes;
+    the sleeper waited for ever at 0 to 512 and at 2816 to 4096 bytes,
+    nothing able to swap out. The interpreter now says where a task
+    stopped with no heap (wasm-rtos-vm decision 28), and a running task
+    short of heap swaps a task left alone out before it waits: it waits
+    for ever only with 0 bytes free, where nothing can be swapped out. What
+    the kernel does then (a reserve, a deadline, the host told) is open.
 
 ### Checks
 

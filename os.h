@@ -770,14 +770,22 @@ OsStatus os_task_swap_out(OsTaskHandle task);
 
 /*
  * Bring a swapped-out task back now. The scheduler does this by itself before
- * the task's next slice. Short of RAM, the code cache's records go, then a
- * task left alone (waiting with no deadline or one a second away or more,
- * of a priority not above) is swapped out; with still no room the task
- * waits, swapped out, until a task ends, is deleted or swaps out
- * (OS_STATUS_OUT_OF_MEMORY here). Any other failure (the page store's)
- * ends it with OS_TASK_EXIT_WASM_ERROR and the error phase "swap_in".
+ * the task's next slice. Short of RAM, a task left alone (waiting with no
+ * deadline or one a second away or more, of a priority not above) is
+ * swapped out; with still no room the task waits, swapped out, until RAM
+ * is given up: a task ends, is deleted or swaps out, or the host says so
+ * (os_memory_freed); OS_STATUS_OUT_OF_MEMORY here. A running task short of
+ * heap for its code waits the same way. Any other failure (the page
+ * store's) ends it with OS_TASK_EXIT_WASM_ERROR and the error phase
+ * "swap_in".
  */
 OsStatus os_task_swap_in(OsTaskHandle task);
+
+/*
+ * The host gave RAM up (freed a buffer of its own, trimmed the code cache):
+ * tasks waiting for memory try again. Not from an interrupt.
+ */
+void os_memory_freed(void);
 
 uint8_t os_task_is_swapped(OsTaskHandle task);
 
@@ -825,7 +833,8 @@ OsStatus os_task_get_return_values(
  */
 typedef struct OsTaskMemoryUsage
 {
-    uint32_t stack_bytes;            /* interpreter value stack */
+    uint32_t stack_bytes;            /* interpreter value stack now: it grows as calls need (vm decision 27) */
+    uint32_t stack_limit_bytes;      /* what it may grow to: the size the task was given */
     uint32_t stack_peak_bytes;       /* the most of it the task has used, also after it ends */
     uint32_t linear_memory_bytes;    /* the program's linear memory, with spare room from memory.grow */
     uint32_t resident_memory_bytes;  /* the part of it in RAM now: all of it, or the pages touched when paged */

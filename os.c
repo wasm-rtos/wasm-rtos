@@ -443,6 +443,7 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
     }
 
     memset(out_usage, 0, sizeof(*out_usage));
+    out_usage->stack_limit_bytes = task->stack_size;
     if (task->wasm_runtime != NULL)
     {
         /* The interpreter keeps two guard slots around the stack. */
@@ -882,18 +883,6 @@ WmMemory* os_task_kept_memory(OsTaskHandle task)
 }
 
 /*
- * Out of memory while making a task's program (decision 19): the code
- * cache's records (only a speed-up, made again when called) go first; then
- * a task left alone swaps out. 0 when nothing more can go.
- */
-static uint8_t os_make_room(OsTaskHandle task)
-{
-    size_t cached = wm_code_cache_bytes();
-    /* Functions on a call stack keep their records: the cache counts only if it gave some up. */
-    return wm_code_cache_trim(0U) < cached || os_task_swap_out_one(task);
-}
-
-/*
  * The task's module: its program's, shared with the program's other
  * processes, or parsed for it alone (a task the host created).
  */
@@ -936,8 +925,6 @@ static OsStatus os_task_build(
     WmResult result = NULL;
     OsImportLink link;
     WmMemory* kept = NULL;
-    uint8_t* stack = NULL;
-    uint32_t stack_bytes = 0U;
 
     /* Everything the task makes in the interpreter is its store's (decision 18), as long as the task lives. */
     if (task->store == NULL && (task->store = wm_store_new(task)) == NULL)
@@ -947,15 +934,15 @@ static OsStatus os_task_build(
     /* Back from swap: the store kept the memory, and the program goes on from its state. */
     kept = task->swapped ? os_task_kept_memory(task) : NULL;
 
-    /* Frames: one per 64 bytes of stack, enough for calls that keep a few values each. */
+    /*
+     * At most: the stack starts small and grows as calls need (vm decision 27). Frames: one per 64 bytes of
+     * stack, enough for calls that keep a few values each.
+     */
     task->wasm_runtime = wm_runtime_new(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
     if (task->wasm_runtime == NULL)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
-    stack = wm_runtime_stack(task->wasm_runtime, &stack_bytes);
-    memset(stack, OS_STACK_PAINT, stack_bytes);
-    task->wasm_stack_base = stack;
 
     result = os_task_load_module(task, wasm_bytes, wasm_size);
     if (result != NULL)
@@ -1044,14 +1031,28 @@ OsStatus os_task_create_wasm(
     uint32_t stack_size
 )
 {
-    OsStatus status;
-    /* Short of RAM: room is made and the task is built again, on the memory its store kept if it has one. */
-    while ((status = os_task_build(task, wasm_bytes, wasm_size, entry_function_name, stack_size)) ==
-               OS_STATUS_OUT_OF_MEMORY && os_make_room(task))
+    /*
+     * Short of RAM: a task left alone swaps out and the task is built again, on the memory its store kept if it
+     * has one; back from swap its state is read in the same try, so short of RAM there it gets room too
+     * (decision 19). The code cache is the interpreter's: it gives up records itself, one at a time, for what
+     * it makes, the tail a swap-out writes by included.
+     */
+    for (;;)
     {
+        WmResult result = NULL;
+        OsStatus status = os_task_build(task, wasm_bytes, wasm_size, entry_function_name, stack_size);
+        if (status == OS_STATUS_OK && task->swapped && task->swap_image.count > 0U &&
+            (status = os_page_image_load(&task->swap_image, task->wasm_runtime, task->wasm_instance, &result)) !=
+                OS_STATUS_OK)
+        {
+            os_set_last_error(task, "swap_in", result != NULL ? result : "cannot read its state", status);
+        }
+        if (status != OS_STATUS_OUT_OF_MEMORY || !os_task_swap_out_one(task))
+        {
+            return status;
+        }
         os_task_drop_wasm(task, task->swapped);
     }
-    return status;
 }
 
 static OsStatus os_find_entry_function(OsTaskHandle task, const char* entry_function_name)
@@ -1387,7 +1388,7 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
     /* RAM given up for good wakes those that wait for it; a swap-in that failed gave back only what it took. */
     if (!keep_memory || !task->swapped)
     {
-        os_swapped_wait_end();
+        os_memory_freed();
     }
     task->wasm_instance = NULL;
     task->wasm_runtime = NULL;
@@ -1395,7 +1396,6 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
 #if OS_HAS_PROCESSES
     task->module_shared = 0U;
 #endif
-    task->wasm_stack_base = NULL;
     free(task->wasm_results);
     task->wasm_results = NULL;
 }
