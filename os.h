@@ -28,14 +28,6 @@
 #define OS_HAS_COMPRESSED_STORE 1
 #endif
 #endif
-/* Code stores (decision 11): images are programs', and only where the interpreter predecodes (not on AVR). */
-#ifndef OS_HAS_CODE_STORES
-#if defined(__AVR__) || !OS_HAS_PROCESSES
-#define OS_HAS_CODE_STORES 0
-#else
-#define OS_HAS_CODE_STORES 1
-#endif
-#endif
 /* Finite delays, timeouts, and timer periods must not exceed INT32_MAX. */
 #define OS_WAIT_FOREVER UINT32_MAX
 
@@ -718,7 +710,6 @@ OsStatus os_page_get_stats(OsPageStats* out_stats);
 OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
 #endif
 
-#if OS_HAS_CODE_STORES
 /*
  * Code stores (docs/decisions.md, 11): storage the processor reads as
  * memory (internal flash mapped as data, PSRAM) where programs' decoded
@@ -764,7 +755,6 @@ typedef struct OsCodeStoreStats
     uint32_t mapped; /* programs mapped from it since the store was added */
 } OsCodeStoreStats;
 OsStatus os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out_stats);
-#endif
 
 /*
  * Where programs' stdout (fd 1) and stderr (fd 2) go. write gets the id of

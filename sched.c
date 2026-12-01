@@ -223,13 +223,11 @@ OsStatus os_schedule(void)
     if (task == NULL)
     {
         g_os.current_task = NULL;
-#if OS_HAS_CODE_STORES
         /* Nothing to run, and nothing due for a while: time to write a program's code image. */
-        if (os_get_next_wakeup_ms() >= OS_CODE_QUIET_MS)
+        if (g_os.code != NULL && os_get_next_wakeup_ms() >= OS_CODE_QUIET_MS)
         {
-            (void)os_code_store_write_pending();
+            (void)g_os.code->write_pending();
         }
-#endif
         /* Or a frame of a sleeping task's memory to the page store, ahead of need (decision 13). */
         if (g_os.page != NULL && os_get_next_wakeup_ms() >= OS_PAGE_CLEAN_QUIET_MS)
         {

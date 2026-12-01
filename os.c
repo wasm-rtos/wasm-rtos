@@ -199,9 +199,10 @@ void os_shutdown(void)
     {
         g_os.page->shutdown();
     }
-#if OS_HAS_CODE_STORES
-    os_code_shutdown();
-#endif
+    if (g_os.code != NULL)
+    {
+        g_os.code->shutdown();
+    }
 
     memset(&g_os, 0, sizeof(g_os));
 }
@@ -820,12 +821,10 @@ static WmResult os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes
     {
         /* The task's own: in its store, charged to it. */
         WmResult result = wm_module_load(&task->wasm_module, task->store, wasm_bytes, wasm_size);
-#if OS_HAS_CODE_STORES
-        if (result == NULL)
+        if (result == NULL && g_os.code != NULL)
         {
-            os_code_module_loaded(task->wasm_module, wasm_bytes, wasm_size, &task->code);
+            g_os.code->module_loaded(task->wasm_module, wasm_bytes, wasm_size, &task->code);
         }
-#endif
         return result;
     }
 }

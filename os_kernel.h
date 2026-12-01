@@ -20,7 +20,6 @@
 
 /* A program processes share (program.c). */
 typedef struct OsProgram OsProgram;
-#if OS_HAS_CODE_STORES
 /* A module's code image (decision 11): the CRC-32 of the bytes it was parsed from once known, and the image's state. */
 typedef struct OsCodeImage
 {
@@ -28,7 +27,27 @@ typedef struct OsCodeImage
     uint8_t crc_known;
     uint8_t state;
 } OsCodeImage;
-#endif
+
+enum
+{
+    OS_CODE_IMAGE_NONE = 0,   /* not looked for yet */
+    OS_CODE_IMAGE_MAPPED = 1, /* its module runs from its image */
+    OS_CODE_IMAGE_WANTED = 2, /* none found: to be written */
+    OS_CODE_IMAGE_NOT = 3     /* none can be: no room, or not predecoded */
+};
+
+/*
+ * Code stores' part in the rest of the kernel (decision 11): there once a
+ * host adds one (os_code_store_add), NULL before; a build whose host adds
+ * none carries none of them.
+ */
+typedef struct OsCodeHooks
+{
+    /* A module was just parsed from bytes: map its image from a store, or note it wants one. */
+    void (*module_loaded)(WmModule* module, const uint8_t* bytes, uint32_t size, OsCodeImage* image);
+    OsStatus (*write_pending)(void);
+    void (*shutdown)(void);
+} OsCodeHooks;
 
 #define OS_TASK_NAME_MAX 32U
 #define OS_ERROR_DETAIL_MAX 96U
@@ -248,6 +267,8 @@ typedef struct OsState
     const OsFsHooks* fs;
     /* Paging and swapping, once a page store is set (OsPageHooks). */
     const OsPageHooks* page;
+    /* Code stores, once one is added (OsCodeHooks). */
+    const OsCodeHooks* code;
     const OsLoader* loaders[OS_MAX_LOADERS];
     uint32_t loader_count;
     OsClockPort clock_port;
@@ -357,6 +378,8 @@ struct OsTask
     uint64_t fuel_used;
     /* Fuel a stop request took back during the current slice; it was not spent. */
     uint64_t fuel_taken_back;
+    /* The code image of the module it parsed for itself (not a program's): decision 11. */
+    OsCodeImage code;
 
 #if OS_HAS_PROCESSES
     /* Process state for tasks started through os_task_spawn */
@@ -370,10 +393,6 @@ struct OsTask
     OsProgram* program;
     /* The module came from the program. */
     uint8_t module_shared;
-#if OS_HAS_CODE_STORES
-    /* The code image of the module it parsed for itself (not shared): decision 11. */
-    OsCodeImage code;
-#endif
     /* The path it was started by, which a saved system opens again. */
     char* image_path;
     char** argv;
@@ -469,25 +488,11 @@ struct OsProgram
     uint32_t references;
     /* Parsed while one of them has an instance: the engine says when the last goes (decision 18). */
     WmModule* module;
-#if OS_HAS_CODE_STORES
     OsCodeImage code;
-#endif
 };
 
-#if OS_HAS_CODE_STORES
-enum
-{
-    OS_CODE_IMAGE_NONE = 0,   /* not looked for yet */
-    OS_CODE_IMAGE_MAPPED = 1, /* its module runs from its image */
-    OS_CODE_IMAGE_WANTED = 2, /* none found: to be written */
-    OS_CODE_IMAGE_NOT = 3     /* none can be: no room, or not predecoded */
-};
 /* The programs loaded now, linked through next. */
 OsProgram* os_programs(void);
-/* A module was just parsed from bytes: map its image from a store, or note it wants one. */
-void os_code_module_loaded(WmModule* module, const uint8_t* bytes, uint32_t size, OsCodeImage* image);
-void os_code_shutdown(void);
-#endif
 
 /* The loaded program with these bytes, taking one more reference; else NULL. */
 OsProgram* os_program_find(const uint8_t* bytes, uint32_t size);

@@ -2038,3 +2038,16 @@ loader as it is, `os_import_add_module`); services by their messages.
   store set, 40 bytes of flash and 8 of RAM more. `os_task_save_snapshot`
   and `os_system_save` still bring snapshots in when a host calls them.
 
+### Built (code stores)
+
+- `OS_HAS_CODE_STORES` goes (decision 11 built them only with processes
+  and predecoding): the first `os_code_store_add` sets `g_os.code`, the
+  calls the rest of the kernel makes (a module parsed, an image written
+  when nothing is ready, the stores' end). With none added each did
+  nothing; now none is made. Where the interpreter does not predecode,
+  an image is never wanted, as before.
+- Without processes a task the host made from its own bytes gets its
+  image too: its `OsCodeImage` (8 bytes) left the processes' fields.
+- Cortex-M4, -O2, a host that only runs programs: 114.3 to 111.9 KB of
+  flash; with a code store added, 72 bytes more than before.
+

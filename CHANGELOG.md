@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Code stores are there once a host adds one** (decision 20):
+  `OS_HAS_CODE_STORES` is gone; `os_code_store_add` sets the calls the
+  rest of the kernel makes to them, so a build whose host adds none
+  carries none of them (Cortex-M4: 2.4 KB less flash for a host that only
+  runs programs; with a store, 72 bytes more). They no longer need
+  processes: a task the host makes from its own bytes has its image too.
 - **Paging and swap are there once a host sets a page store** (decision
   20): `os_page_store_set` sets the calls the scheduler makes to them, so
   a build whose host sets none carries none of the page store, the swap
@@ -119,7 +125,7 @@
   where programs' decoded code is kept as code images: written when no
   task is ready (`os_code_store_write_pending`), mapped when a program's
   module is parsed, so code needs no RAM and a program starts without
-  predecoding. Not built on AVR (`OS_HAS_CODE_STORES`).
+  predecoding. A build whose host adds none carries none of them.
 - **Sleeping tasks' memory written ahead** (decision 13): with nothing to
   run for 20 ms and RAM for frames three quarters full, the scheduler
   writes one frame of a task that sleeps 1 s or more to the store, kept in
