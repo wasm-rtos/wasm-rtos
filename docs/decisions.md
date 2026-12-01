@@ -1680,8 +1680,10 @@ task out of RAM to make room for it.
   has for a frame read in the background (`OS_TASK_WAIT_PAGE`, marked as
   a wait for memory), from where it runs its swap-in again. A running
   task the interpreter stops for want of heap for its code
-  (`wm_memory_wait`, wasm-rtos-vm decision 26) waits the same way and
-  goes on where it stood. Any other failure (the page store's) ends it
+  (`wm_memory_wait`, wasm-rtos-vm decision 26) first swaps a task left
+  alone out and tries again in its next slice, as a task coming back
+  does; with none to swap out it waits the same way and goes on where it
+  stood. Any other failure (the page store's) ends it
   as before.
 - **Woken by RAM given up for good**: a task that ends, is deleted or
   swaps out (`os_task_drop_wasm`), or the host saying it gave some up
@@ -1763,6 +1765,15 @@ As on paper.
   - Left: where even the tail of the task to swap out finds no room (1592
     bytes asked, 1464 free) the asker waits, never ends; a reserve for
     making room is to be measured on the boards first.
+  - 2026-12-01, reviewed before 1.0 (the user: «плата зависала мне такое
+    нельзя допустить в версии 1.0»): a receiver waiting for ever beside a
+    sleeper, the heap held from 0 to 12 KB free in steps of 256 bytes;
+    the sleeper waited for ever at 0 to 512 and at 2816 to 4096 bytes,
+    nothing able to swap out. The interpreter now says where a task
+    stopped with no heap (wasm-rtos-vm decision 28), and a running task
+    short of heap swaps a task left alone out before it waits: it waits
+    for ever only with 0 bytes free, where nothing can be swapped out. What
+    the kernel does then (a reserve, a deadline, the host told) is open.
 
 ### Checks
 

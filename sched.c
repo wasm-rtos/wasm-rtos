@@ -781,6 +781,18 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
     }
 
     /*
+     * No heap for its code: a task left alone leaves RAM for it first, as for a task coming back from swap, and it
+     * tries again in its next slice (decision 19).
+     */
+    if (result == wm_memory_wait && os_task_swap_out_one(task))
+    {
+        os_clear_last_error();
+        g_os.preempt_requested = 0U;
+        task->wasm_needs_resume = 1U;
+        return OS_TASK_RUN_FUEL_EXHAUSTED;
+    }
+
+    /*
      * The program touched a frame the page store reads in the background, or found no heap for its code: it
      * waits, for the read or for RAM a task gives up (decision 19, wait_bits), and goes on where it stood.
      */

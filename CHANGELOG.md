@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A running task short of heap swaps a task left alone out first**
+  (decision 19), as a task coming back from swap does, and tries again;
+  it waits only when none can go. With wasm-rtos-vm decision 28 (where a
+  task stopped is read with no heap), swapping a task out to make room
+  no longer needs the heap that is short.
 - **Tasks' interpreter stacks grow as calls need** (wasm-rtos-vm decision
   27): a task's stack starts at 512 bytes and grows up to the size it was
   given. `OsTaskMemoryUsage.stack_limit_bytes` is that size;
