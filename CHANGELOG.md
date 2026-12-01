@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **What programs import is added by a call** (decision 20): tables of
+  functions under a module name, in flash, added after `os_init` by
+  `os_import_add` (`OsImport`, `OsImports`, `OS_IMPORTS`) and asked in
+  that order; a build carries the tables its host adds. **WASI is a
+  table**: a host adds `os_import_add(&os_wasi)`, and without it a WASI
+  program does not load (12 KB less flash on a Cortex-M4). **Gone**:
+  `OS_HAS_WASI`, `os_host_import_register` and `os_host_import_clear_all`
+  (a node and three strings in RAM for each function).
+- **The file system is there once a host mounts one** (decision 20):
+  `OS_HAS_FS` and `OS_FS_TAR` are gone; a build whose host mounts none
+  carries none of it, and its WASI file calls answer ENOSYS. A saved
+  system is version 3: a task's open files are always written.
 - **A running task short of heap swaps a task left alone out first**
   (decision 19), as a task coming back from swap does, and tries again;
   it waits only when none can go. With wasm-rtos-vm decision 28 (where a

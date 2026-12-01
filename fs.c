@@ -1,8 +1,6 @@
 #include "fs.h"
 
-#if OS_HAS_FS
-
-#include "os_internal.h"
+#include "os_kernel.h"
 #include "wasi.h"
 
 #include <stddef.h>
@@ -263,6 +261,15 @@ static const char* os_fs_mount_child(const char* path, uint32_t child_index)
     return NULL;
 }
 
+/* The file system's part in the rest of the kernel, joined by the first mount (decision 20). */
+static const OsFsHooks g_fs_hooks = {
+    os_fs_release_task, os_fs_shutdown,     os_fs_write_error, os_fs_resolve_wasi, os_fs_save_task,
+    os_fs_restore_task,
+#if OS_HAS_PROCESSES
+    os_program_from_path, os_fs_image_close,
+#endif
+};
+
 OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context)
 {
     char normalized[OS_FS_PATH_MAX];
@@ -299,6 +306,7 @@ OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context)
     g_mounts[g_mount_count].context = context;
     g_mounts[g_mount_count].image_count = 0U;
     ++g_mount_count;
+    g_os.fs = &g_fs_hooks;
     return OS_STATUS_OK;
 }
 
@@ -1728,7 +1736,6 @@ WmResult os_fs_resolve_wasi(const char* module, uint32_t module_length, const ch
  * tar driver
  * ------------------------------------------------------------------------ */
 
-#if OS_FS_TAR
 
 #define OS_TAR_BLOCK 512U
 
@@ -2090,6 +2097,4 @@ const OsFsDriver os_fs_tar_driver =
     os_tar_map
 };
 
-#endif /* OS_FS_TAR */
 
-#endif /* OS_HAS_FS */

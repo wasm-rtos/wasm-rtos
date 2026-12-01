@@ -95,7 +95,6 @@ OsStatus os_program_from_bytes(const uint8_t* bytes, uint32_t size, OsProgram** 
     return os_program_adopt(copy, size, out_program);
 }
 
-#if OS_HAS_FS
 OsStatus os_program_from_path(const char* path, OsProgram** out_program)
 {
     OsProgram fields;
@@ -132,7 +131,6 @@ OsStatus os_program_from_path(const char* path, OsProgram** out_program)
     }
     return status;
 }
-#endif
 
 void os_program_release(OsProgram* program)
 {
@@ -152,9 +150,11 @@ void os_program_release(OsProgram* program)
     }
     wm_module_free(program->module);
     free(program->owned_bytes);
-#if OS_HAS_FS
-    os_fs_image_close(&program->file);
-#endif
+    /* A program from a file was opened by the file system, which is there then. */
+    if (g_os.fs != NULL)
+    {
+        g_os.fs->image_close(&program->file);
+    }
     free(program);
 }
 

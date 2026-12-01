@@ -19,11 +19,10 @@
  */
 
 #define OS_SYSTEM_MAGIC 0x31535257U /* "WRS1" */
-#define OS_SYSTEM_VERSION 2U
+/* 3: a task's open files are always written, none without a file system (decision 20). */
+#define OS_SYSTEM_VERSION 3U
 #define OS_SYSTEM_FEATURE_PROCESSES 1U
-#define OS_SYSTEM_FEATURE_FS 2U
-#define OS_SYSTEM_FEATURES ((OS_HAS_PROCESSES ? OS_SYSTEM_FEATURE_PROCESSES : 0U) | \
-                            (OS_HAS_FS ? OS_SYSTEM_FEATURE_FS : 0U))
+#define OS_SYSTEM_FEATURES (OS_HAS_PROCESSES ? OS_SYSTEM_FEATURE_PROCESSES : 0U)
 /* Longest text a stream may hold: names, paths, error texts, arguments. */
 #define OS_SYSTEM_TEXT_MAX 4096U
 #define OS_SYSTEM_NO_TEXT 0xFFFFFFFFU
@@ -591,16 +590,14 @@ static void os_system_save_module(OsSystemStream* stream, OsTaskHandle task)
     if (task->spawned)
     {
         source = OS_SYSTEM_MODULE_BYTES;
-#if OS_HAS_FS
         if (task->image_path != NULL)
         {
             source = OS_SYSTEM_MODULE_PATH;
         }
-#endif
     }
 #endif
     os_system_put32(stream, source);
-#if OS_HAS_PROCESSES && OS_HAS_FS
+#if OS_HAS_PROCESSES
     if (source == OS_SYSTEM_MODULE_PATH)
     {
         os_system_put_text(stream, task->image_path);
@@ -714,16 +711,20 @@ static void os_system_save_task(OsSystemStream* stream, OsTaskHandle task)
     if (dead)
     {
         os_system_put32(stream, 0U);
-#if OS_HAS_FS
         os_system_put32(stream, 0U);
-#endif
         os_system_put32(stream, 0U);
         return;
     }
     os_abi_save_task(task, stream);
-#if OS_HAS_FS
-    os_fs_save_task(task->id, stream);
-#endif
+    /* Its open files: none without a file system. */
+    if (g_os.fs != NULL)
+    {
+        g_os.fs->save_task(task->id, stream);
+    }
+    else
+    {
+        os_system_put32(stream, 0U);
+    }
 
     os_system_put32(stream, task->wasm_started);
     if (task->wasm_started && os_system_ok(stream))
@@ -1170,11 +1171,11 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
     }
     else if (source == OS_SYSTEM_MODULE_PATH)
     {
-#if OS_HAS_PROCESSES && OS_HAS_FS
+#if OS_HAS_PROCESSES
         task->image_path = path;
         path = NULL;
-        /* A process restored with others of its program shares it again. */
-        if (os_program_from_path(task->image_path, &task->program) == OS_STATUS_OK)
+        /* A process restored with others of its program shares it again; without a file system, it is lost. */
+        if (g_os.fs != NULL && g_os.fs->program_from_path(task->image_path, &task->program) == OS_STATUS_OK)
         {
             bytes = task->program->bytes;
             found_size = task->program->size;
@@ -1514,12 +1515,16 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         const char* handles = os_abi_restore_task(task, stream);
         lost = lost != NULL ? lost : handles != NULL ? handles : devices_lost;
     }
-#if OS_HAS_FS
+    if (g_os.fs != NULL)
     {
-        const char* files = os_fs_restore_task(task->id, stream, (uint8_t)(lost == NULL && task->state != OS_TASK_DEAD));
+        const char* files = g_os.fs->restore_task(task->id, stream, (uint8_t)(lost == NULL && task->state != OS_TASK_DEAD));
         lost = lost != NULL ? lost : files;
     }
-#endif
+    else if (os_system_get32(stream) != 0U)
+    {
+        /* Saved with files open, read where no file system is mounted: as a system of other features. */
+        os_system_fail(stream, OS_STATUS_UNSUPPORTED);
+    }
     if (task->state == OS_TASK_DEAD)
     {
         if (os_system_get32(stream) != 0U)

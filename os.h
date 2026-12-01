@@ -10,23 +10,12 @@
 /*
  * Build options (define to 0 to leave a feature out of the image):
  *   OS_HAS_PROCESSES  os_task_spawn() and the guest proc interface
- *   OS_HAS_FS         virtual file system behind the WASI file calls (fs.h)
- *   OS_FS_TAR         read-only tar image driver (needs OS_HAS_FS)
- *   OS_HAS_WASI       the WASI preview 1 calls programs built for it use
+ * The file system is there once a host mounts one (fs.h); WASI is added by a call (os_import_add(&os_wasi)), as any table of imports.
  * Off unless defined to 1:
  *   OS_HAS_MEMORY_ACCOUNTING  all interpreter memory per task in os_task_get_memory_usage
  */
 #ifndef OS_HAS_PROCESSES
 #define OS_HAS_PROCESSES 1
-#endif
-#ifndef OS_HAS_FS
-#define OS_HAS_FS 1
-#endif
-#ifndef OS_FS_TAR
-#define OS_FS_TAR OS_HAS_FS
-#endif
-#ifndef OS_HAS_WASI
-#define OS_HAS_WASI 1
 #endif
 #ifndef OS_HAS_MEMORY_ACCOUNTING
 #define OS_HAS_MEMORY_ACCOUNTING 0
@@ -58,7 +47,7 @@ typedef struct OsEventGroup* OsEventGroupHandle;
 typedef struct OsTimer* OsTimerHandle;
 
 /*
- * Host functions (the kernel's imports and os_host_import_register's) get
+ * Host functions (the kernel's imports and those of tables a host adds, os_import_add) get
  * their arguments in 32-bit slots, i64 and f64 taking two, and leave their
  * result in the first. OS_HOST_FUNCTION declares one. Inside it,
  * OS_HOST_RETURNS(type) comes first and names the result slot raw_return;
@@ -311,14 +300,55 @@ uint32_t os_queue_get_count(OsQueueHandle queue);
  */
 OsStatus os_queue_set_name(OsQueueHandle queue, const char* name);
 
-OsStatus os_host_import_register(
-    const char* module_name,
-    const char* import_name,
-    const char* signature,
-    OsHostImportFunction function
-);
+/* A function programs may import: its name, its signature (as the kernel's), and the host function. */
+typedef struct OsImport
+{
+    const char* name;
+    const char* signature;
+    OsHostImportFunction function;
+} OsImport;
 
-void os_host_import_clear_all(void);
+/*
+ * For a table that finds its functions itself (several module names,
+ * versions): the function in *out, or *out NULL. With absent, asked after
+ * every table found none: what it answers then (WASI: ENOSYS).
+ */
+typedef WmResult (*OsImportFind)(const WmModule* program, const char* module, uint32_t module_length,
+                                 const char* name, uint32_t name_length, int absent, WmFunc** out);
+
+/*
+ * Functions under one module name (NULL: any), in flash; the header is the
+ * kernel's to link (next). A table finds its functions in functions, or
+ * with find.
+ */
+typedef struct OsImports
+{
+    const char* module;
+    const OsImport* functions;
+    uint32_t count;
+    OsImportFind find;
+    struct OsImports* next;
+} OsImports;
+
+#define OS_IMPORTS(MODULE, FUNCTIONS) \
+    { (MODULE), (FUNCTIONS), (uint32_t)(sizeof(FUNCTIONS) / sizeof((FUNCTIONS)[0])), NULL, NULL }
+
+/*
+ * Programs made after this may import the table's functions (decision 20).
+ * Tables are asked in the order they were added, the first that has the
+ * name links it; a build carries the tables its host adds and no others.
+ * After os_init; the table must outlive os_shutdown(), which lets it go.
+ */
+OsStatus os_import_add(OsImports* imports);
+
+/*
+ * WASI preview 1 (wasi_snapshot_preview1 and wasi_unstable): clocks, the
+ * standard streams, arguments, random bytes, exit, and with a file system
+ * mounted the file calls; any other WASI call answers ENOSYS, so a program
+ * built with a WASI C library loads. Not added, a WASI program's imports
+ * are missing.
+ */
+extern OsImports os_wasi;
 
 /*
  * Host imports that block: pass the import's result slot (raw_return) to
@@ -413,7 +443,6 @@ OsStatus os_task_spawn(
 uint32_t os_task_get_parent_id(OsTaskHandle task);
 /* Programs loaded for processes, each once however many processes run it. */
 uint32_t os_get_program_count(void);
-#if OS_HAS_FS
 /*
  * Start the program stored at an absolute file system path. A file whose
  * contents a running process already has is that process's program: it is
@@ -433,7 +462,6 @@ OsStatus os_task_spawn_path(
     uint32_t priority,
     uint32_t stack_size
 );
-#endif
 #endif
 OsStatus os_task_delay_ms(uint32_t delay_ms);
 /*

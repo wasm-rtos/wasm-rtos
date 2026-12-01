@@ -1,12 +1,7 @@
 #include "os_kernel.h"
 #include "vm/source/wm_heap.h"
-#if OS_HAS_WASI
 #include "vm/source/wm_wasi.h"
 #include "wasi.h"
-#if OS_HAS_FS
-#include "fs.h"
-#endif
-#endif
 
 
 static OsHostFunctionNode* g_os_host_functions;
@@ -108,9 +103,6 @@ WmResult os_guest_exit(uint32_t code)
     }
     return os_exit_trap;
 }
-static char* os_duplicate_string(const char* value);
-static void os_host_import_free_list(void);
-static int os_host_import_exists(const char* module_name, const char* import_name);
 static WmResult os_resolve_host_import(
     const WmModule* program,
     const char* module,
@@ -154,6 +146,8 @@ OsStatus os_init(void)
     wm_set_store_growing(os_store_growing);
     g_os.initialized = 1U;
     os_clear_last_error();
+    /* The kernel's own interfaces, and the devices' through them: the first table. */
+    (void)os_import_add(&os_abi_imports);
 
     return OS_STATUS_OK;
 }
@@ -187,14 +181,19 @@ void os_shutdown(void)
     os_semaphore_free_all();
     os_event_group_free_all();
     os_timer_free_all();
-    os_host_import_free_list();
+    /* The tables are the host's: they are let go, to be added again after the next os_init. */
+    while (g_os.imports != NULL)
+    {
+        OsImports* next = g_os.imports->next;
+        g_os.imports->next = NULL;
+        g_os.imports = next;
+    }
     os_host_functions_free();
-#if OS_HAS_WASI
     wm_wasi_free();
-#endif
-#if OS_HAS_FS
-    os_fs_shutdown();
-#endif
+    if (g_os.fs != NULL)
+    {
+        g_os.fs->shutdown();
+    }
     hw_drivers_shutdown();
     os_page_shutdown();
 #if OS_HAS_CODE_STORES
@@ -204,62 +203,28 @@ void os_shutdown(void)
     memset(&g_os, 0, sizeof(g_os));
 }
 
-OsStatus os_host_import_register(
-    const char* module_name,
-    const char* import_name,
-    const char* signature,
-    OsHostImportFunction function
-)
+OsStatus os_import_add(OsImports* imports)
 {
-    OsHostImportNode* node = NULL;
-
-    if (module_name == NULL || module_name[0] == '\0' ||
-        import_name == NULL || import_name[0] == '\0' ||
-        signature == NULL || signature[0] == '\0' ||
-        function == NULL)
+    OsImports** at = &g_os.imports;
+    if (imports == NULL || (imports->functions == NULL && imports->find == NULL))
     {
         return OS_STATUS_INVALID_ARGUMENT;
     }
-
     if (!g_os.initialized)
     {
         return OS_STATUS_ERROR;
     }
-
-    if (os_host_import_exists(module_name, import_name))
+    /* At the end: tables are asked in the order they were added. Added twice, it stays where it was. */
+    for (; *at != NULL; at = &(*at)->next)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        if (*at == imports)
+        {
+            return OS_STATUS_OK;
+        }
     }
-
-    node = (OsHostImportNode*)calloc(1U, sizeof(OsHostImportNode));
-    if (node == NULL)
-    {
-        return OS_STATUS_OUT_OF_MEMORY;
-    }
-
-    node->module_name = os_duplicate_string(module_name);
-    node->import_name = os_duplicate_string(import_name);
-    node->signature = os_duplicate_string(signature);
-    node->function = function;
-
-    if (node->module_name == NULL || node->import_name == NULL || node->signature == NULL)
-    {
-        free(node->module_name);
-        free(node->import_name);
-        free(node->signature);
-        free(node);
-        return OS_STATUS_OUT_OF_MEMORY;
-    }
-
-    node->next = g_os.host_import_list;
-    g_os.host_import_list = node;
-
+    imports->next = NULL;
+    *at = imports;
     return OS_STATUS_OK;
-}
-
-void os_host_import_clear_all(void)
-{
-    os_host_import_free_list();
 }
 const char os_not_mine[] = "not this loader's program";
 
@@ -471,12 +436,10 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
     if (task->program != NULL)
     {
         out_usage->image_bytes = task->program->owned_bytes != NULL ? task->program->size : 0U;
-#if OS_HAS_FS
         if (task->program->file.copy != NULL)
         {
             out_usage->image_bytes = task->program->size;
         }
-#endif
     }
 #endif
     out_usage->swap_bytes = task->swapped ? task->swap_image.bytes : 0U;
@@ -649,60 +612,7 @@ OsStatus os_get_last_error_status(void)
     return g_os.last_error.status;
 }
 
-static char* os_duplicate_string(const char* value)
-{
-    size_t length = 0U;
-    char* copy = NULL;
 
-    if (value == NULL)
-    {
-        return NULL;
-    }
-
-    length = strlen(value);
-    copy = (char*)malloc(length + 1U);
-    if (copy == NULL)
-    {
-        return NULL;
-    }
-
-    memcpy(copy, value, length + 1U);
-    return copy;
-}
-
-static void os_host_import_free_list(void)
-{
-    OsHostImportNode* node = g_os.host_import_list;
-
-    while (node != NULL)
-    {
-        OsHostImportNode* next = node->next;
-        free(node->module_name);
-        free(node->import_name);
-        free(node->signature);
-        free(node);
-        node = next;
-    }
-
-    g_os.host_import_list = NULL;
-}
-static int os_host_import_exists(const char* module_name, const char* import_name)
-{
-    OsHostImportNode* node = NULL;
-
-    for (node = g_os.host_import_list; node != NULL; node = node->next)
-    {
-        if (strcmp(node->module_name, module_name) == 0 &&
-            strcmp(node->import_name, import_name) == 0)
-        {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
-#if OS_HAS_WASI
 /*
  * WASI without files is the interpreter's (wm_wasi.h, decision 15): the
  * kernel gives it kernel time, sleeping and yielding that block only the
@@ -736,11 +646,7 @@ static uint32_t os_wasi_write(void* context, WmRuntime* runtime, uint32_t fd, co
     (void)runtime;
     if (data == NULL)
     {
-#if OS_HAS_FS
-        return os_fs_write_error(fd);
-#else
-        return OS_WASI_ERRNO_BADF;
-#endif
+        return g_os.fs != NULL ? g_os.fs->write_error(fd) : OS_WASI_ERRNO_BADF;
     }
     os_output_write(fd, data, length);
     return OS_WASI_ERRNO_SUCCESS;
@@ -765,20 +671,36 @@ static const WmWasiHost g_os_wasi_host =
     NULL, os_wasi_now_ns, 0U, os_wasi_sleep_ms, os_wasi_yield, os_wasi_write, os_wasi_args, NULL, os_wasi_exit
 };
 
-/* The interpreter's WASI functions: the engine's, shared by every task, charged to none. */
-static WmResult os_wasi_resolve(const WmModule* program, const char* module, uint32_t module_length,
-                                const char* name, uint32_t name_length, int absent, WmFunc** out)
+/*
+ * WASI (decision 20): the file system's calls when one is mounted, then the
+ * interpreter's, shared by every task and charged to none; asked last
+ * (absent), ENOSYS for any other WASI call.
+ */
+static WmResult os_wasi_find(const WmModule* program, const char* module, uint32_t module_length,
+                             const char* name, uint32_t name_length, int absent, WmFunc** out)
 {
-    return absent ? wm_wasi_resolve_absent(program, module, module_length, name, out)
-                  : wm_wasi_resolve(&g_os_wasi_host, module, module_length, name, name_length, out);
+    if (absent)
+    {
+        return wm_wasi_resolve_absent(program, module, module_length, name, out);
+    }
+    if (g_os.fs != NULL)
+    {
+        WmResult result = g_os.fs->resolve_wasi(module, module_length, name, name_length, out);
+        if (result != NULL || *out != NULL)
+        {
+            return result;
+        }
+    }
+    return wm_wasi_resolve(&g_os_wasi_host, module, module_length, name, name_length, out);
 }
-#endif
+
+OsImports os_wasi = {NULL, NULL, 0U, os_wasi_find, NULL};
 
 /*
- * The host function an import names: the guest ABI first, then the file
- * system's WASI calls, the interpreter's WASI calls, and what the embedder
- * registered; a WASI call none of them answers returns ENOSYS. *out stays
- * NULL when nothing answers.
+ * The host function an import names (decision 20): the tables in the order
+ * they were added, the kernel's own first; then, for what none has, what
+ * the tables that find their own answer (WASI: ENOSYS). *out stays NULL
+ * when nothing answers.
  */
 static WmResult os_resolve_host_import(
     const WmModule* program,
@@ -789,40 +711,32 @@ static WmResult os_resolve_host_import(
     WmFunc** out
 )
 {
-    OsHostImportNode* node = NULL;
-    WmResult result = os_abi_resolve(program, module, module_length, name, name_length, out);
-
-    if (result != NULL || *out != NULL)
+    *out = NULL;
+    for (int absent = 0; absent < 2; ++absent)
     {
-        return result;
-    }
-#if OS_HAS_WASI
-#if OS_HAS_FS
-    result = os_fs_resolve_wasi(module, module_length, name, name_length, out);
-    if (result != NULL || *out != NULL)
-    {
-        return result;
-    }
-#endif
-    result = os_wasi_resolve(program, module, module_length, name, name_length, 0, out);
-    if (result != NULL || *out != NULL)
-    {
-        return result;
-    }
-#endif
-    for (node = g_os.host_import_list; node != NULL; node = node->next)
-    {
-        if ((strcmp(node->module_name, "*") == 0 || os_name_is(module, module_length, node->module_name)) &&
-            os_name_is(name, name_length, node->import_name))
+        for (const OsImports* t = g_os.imports; t != NULL; t = t->next)
         {
-            return os_host_function(node->signature, node->function, out);
+            if (!absent && t->functions != NULL && (t->module == NULL || os_name_is(module, module_length, t->module)))
+            {
+                for (uint32_t i = 0U; i < t->count; ++i)
+                {
+                    if (os_name_is(name, name_length, t->functions[i].name))
+                    {
+                        return os_host_function(t->functions[i].signature, t->functions[i].function, out);
+                    }
+                }
+            }
+            if (t->find != NULL)
+            {
+                WmResult result = t->find(program, module, module_length, name, name_length, absent, out);
+                if (result != NULL || *out != NULL)
+                {
+                    return result;
+                }
+            }
         }
     }
-#if OS_HAS_WASI
-    return os_wasi_resolve(program, module, module_length, name, name_length, 1, out);
-#else
     return NULL;
-#endif
 }
 
 static WmResult os_resolve_import(
