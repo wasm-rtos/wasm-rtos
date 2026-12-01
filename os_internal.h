@@ -164,12 +164,12 @@ void** os_task_abi_state(OsTaskHandle task);
 /* ---- Implemented by abi.c ------------------------------------------------ */
 
 /*
- * The ABI call an import names, or *out NULL when it is not one. With the
+ * The kernel's interfaces and the devices', a table of imports os_init adds
+ * first (decision 20): the ABI call an import names, or none. With the
  * program given, a kernel interface no driver offers, and a call newer than
  * this kernel, answer unsupported.
  */
-WmResult os_abi_resolve(const WmModule* program, const char* module, uint32_t module_length, const char* name,
-                        uint32_t name_length, WmFunc** out);
+extern OsImports os_abi_imports;
 void os_abi_release_task(OsTaskHandle task);
 /* Paging ends with the tasks: the page store is forgotten. */
 void os_page_shutdown(void);
@@ -343,12 +343,10 @@ const char* os_abi_task_device(OsTaskHandle task);
 void os_abi_save_task(OsTaskHandle task, OsSystemStream* stream);
 /* Why the task cannot be restored (a device it held is gone), or NULL. */
 const char* os_abi_restore_task(OsTaskHandle task, OsSystemStream* stream);
-#if OS_HAS_FS
 /* A task's open files (fs.c): path and position. */
 void os_fs_save_task(uint32_t task_id, OsSystemStream* stream);
 /* Opens them again when apply is set; why one cannot be (the task is lost), or NULL. */
 const char* os_fs_restore_task(uint32_t task_id, OsSystemStream* stream, uint8_t apply);
-#endif
 
 /* ---- The host's RTOS (decision 15) ------------------------------------------
  * Semaphores, event groups, mutexes, software timers and task notifications

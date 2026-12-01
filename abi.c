@@ -11,10 +11,7 @@
 #include "os_internal.h"
 #include "fs.h"
 
-#if OS_HAS_WASI
 #include "wasi.h"
-#define OS_ABI_HAS_WASI 1
-#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -985,7 +982,6 @@ static OS_HOST_FUNCTION(os_abi_proc_spawn)
     OS_HOST_RETURN(os_abi_child_handle(status, child));
 }
 
-#if OS_HAS_FS
 static OS_HOST_FUNCTION(os_abi_proc_spawn_path)
 {
     OS_HOST_RETURNS(int32_t);
@@ -1022,7 +1018,6 @@ static OS_HOST_FUNCTION(os_abi_proc_spawn_path)
     free(storage);
     OS_HOST_RETURN(os_abi_child_handle(status, child));
 }
-#endif
 
 static OS_HOST_FUNCTION(os_abi_proc_wait)
 {
@@ -1083,7 +1078,7 @@ static OS_HOST_FUNCTION(os_abi_proc_parent)
 #endif
 }
 
-#if !OS_HAS_PROCESSES || !OS_HAS_FS
+#if !OS_HAS_PROCESSES
 /* Calls this build leaves out; the result slot is first whatever the parameters. */
 static OS_HOST_FUNCTION(os_abi_unsupported)
 {
@@ -1146,11 +1141,8 @@ static const OsAbiImport g_abi_imports[] =
     /* Every call is linked; what the build leaves out returns -WR_EUNSUPPORTED. */
 #if OS_HAS_PROCESSES
     { WR_MODULE("proc"), "spawn", "i(iiiiii)", os_abi_proc_spawn, 0U },
-#if OS_HAS_FS
+    /* Without a file system mounted, -WR_EUNSUPPORTED (os_task_spawn_path). */
     { WR_MODULE("proc"), "spawn-path", "i(iiiiii)", os_abi_proc_spawn_path, 0U },
-#else
-    { WR_MODULE("proc"), "spawn-path", "i(iiiiii)", os_abi_unsupported, 0U },
-#endif
     { WR_MODULE("proc"), "wait", "i(ii)", os_abi_proc_wait, 0U },
     { WR_MODULE("proc"), "kill", "i(i)", os_abi_proc_kill, 0U },
 #else
@@ -1241,8 +1233,8 @@ static WmResult os_abi_absent_function(const WmModule* program, const char* name
  * does not have, get calls that report themselves unsupported, made to the
  * type program declares (when program is given).
  */
-WmResult os_abi_resolve(const WmModule* program, const char* module, uint32_t module_length, const char* name,
-                        uint32_t name_length, WmFunc** out)
+static WmResult os_abi_resolve(const WmModule* program, const char* module, uint32_t module_length,
+                               const char* name, uint32_t name_length, int absent, WmFunc** out)
 {
     const uint32_t prefix_length = (uint32_t)(sizeof(WR_KERNEL_PREFIX) - 1U);
     uint32_t interface_length = 0U;
@@ -1253,6 +1245,11 @@ WmResult os_abi_resolve(const WmModule* program, const char* module, uint32_t mo
     uint32_t index = 0U;
 
     *out = NULL;
+    /* What it does not have it answers in the first round (unsupported calls), not after the other tables. */
+    if (absent)
+    {
+        return NULL;
+    }
     for (index = 0U; index < (uint32_t)(sizeof(g_abi_imports) / sizeof(g_abi_imports[0])); ++index)
     {
         const OsAbiImport* import = &g_abi_imports[index];
@@ -1292,3 +1289,6 @@ WmResult os_abi_resolve(const WmModule* program, const char* module, uint32_t mo
     }
     return os_abi_absent_function(program, name, out);
 }
+
+/* The kernel's interfaces and the devices' as a table of imports (decision 20): os_init adds it first. */
+OsImports os_abi_imports = {NULL, NULL, 0U, os_abi_resolve, NULL};

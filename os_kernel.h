@@ -117,14 +117,6 @@ typedef struct OsHostFunctionNode
     struct OsHostFunctionNode* next;
 } OsHostFunctionNode;
 
-typedef struct OsHostImportNode
-{
-    char* module_name;
-    char* import_name;
-    char* signature;
-    OsHostImportFunction function;
-    struct OsHostImportNode* next;
-} OsHostImportNode;
 
 struct OsQueue
 {
@@ -201,6 +193,27 @@ struct OsTimer
     struct OsTimer* next;
 };
 
+/*
+ * The file system's part in the rest of the kernel (decision 20): there
+ * once a host mounts one (os_fs_mount), NULL before; a build whose host
+ * mounts none carries none of the file system.
+ */
+typedef struct OsFsHooks
+{
+    void (*release_task)(uint32_t task_id);
+    void (*shutdown)(void);
+    /* WASI errno for a write to fd other than stdout and stderr. */
+    uint16_t (*write_error)(uint32_t fd);
+    WmResult (*resolve_wasi)(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
+                             WmFunc** out);
+    void (*save_task)(uint32_t task_id, OsSystemStream* stream);
+    const char* (*restore_task)(uint32_t task_id, OsSystemStream* stream, uint8_t apply);
+#if OS_HAS_PROCESSES
+    OsStatus (*program_from_path)(const char* path, OsProgram** out_program);
+    void (*image_close)(OsFsImage* image);
+#endif
+} OsFsHooks;
+
 typedef struct OsState
 {
     OsTaskHandle task_list;
@@ -211,7 +224,10 @@ typedef struct OsState
     OsSemaphoreHandle semaphore_list;
     OsEventGroupHandle event_group_list;
     OsTimerHandle timer_list;
-    OsHostImportNode* host_import_list;
+    /* The tables of imports added, in order (os_import_add); the first is the kernel's own. */
+    OsImports* imports;
+    /* The file system, once one is mounted (OsFsHooks). */
+    const OsFsHooks* fs;
     const OsLoader* loaders[OS_MAX_LOADERS];
     uint32_t loader_count;
     OsClockPort clock_port;
@@ -338,10 +354,8 @@ struct OsTask
     /* The code image of the module it parsed for itself (not shared): decision 11. */
     OsCodeImage code;
 #endif
-#if OS_HAS_FS
     /* The path it was started by, which a saved system opens again. */
     char* image_path;
-#endif
     char** argv;
     uint32_t argc;
     const char* default_argv[1];
@@ -430,9 +444,7 @@ struct OsProgram
     const uint8_t* bytes;
     uint32_t size;
     uint8_t* owned_bytes;
-#if OS_HAS_FS
     OsFsImage file;
-#endif
     /* Processes holding the program. */
     uint32_t references;
     /* Parsed while one of them has an instance: the engine says when the last goes (decision 18). */
@@ -466,10 +478,8 @@ OsProgram* os_program_find(const uint8_t* bytes, uint32_t size);
 OsStatus os_program_from_bytes(const uint8_t* bytes, uint32_t size, OsProgram** out_program);
 /* The same for bytes the kernel already owns (malloc): kept for a new program, freed when one is found. */
 OsStatus os_program_adopt(uint8_t* owned_bytes, uint32_t size, OsProgram** out_program);
-#if OS_HAS_FS
 /* The same for a file: compared in pieces with the loaded programs of its size before it is read whole. */
 OsStatus os_program_from_path(const char* path, OsProgram** out_program);
-#endif
 void os_program_release(OsProgram* program);
 /* The program's module for an instance: parsed when no process has one; freed after the last instance of it. */
 WmResult os_program_module_take(OsProgram* program, WmModule** out_module);

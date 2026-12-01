@@ -11,13 +11,10 @@ OS_APP_KEY_REQUIRES
 OS_APP_KEY_STACK_SIZE
 OS_CODE_MAX_STORES
 OS_CODE_QUIET_MS
-OS_FS_TAR
 OS_HAS_CODE_STORES
 OS_HAS_COMPRESSED_STORE
-OS_HAS_FS
 OS_HAS_MEMORY_ACCOUNTING
 OS_HAS_PROCESSES
-OS_HAS_WASI
 OS_HOST_ARG
 OS_HOST_CHECK_ADDR
 OS_HOST_COPY_FROM
@@ -35,6 +32,7 @@ OS_HOST_STORE8
 OS_HOST_WRITE32
 OS_HOST_WRITE64
 OS_HOST_WRITE8
+OS_IMPORTS
 OS_NOTIFY_INCREMENT
 OS_NOTIFY_NO_ACTION
 OS_NOTIFY_SET_BITS
@@ -102,6 +100,9 @@ OsCodeStoreStats
 OsEventGroup
 OsEventGroupHandle
 OsHostImportFunction
+OsImport
+OsImportFind
+OsImports
 OsLoader
 OsModuleFind
 OsMutex
@@ -150,8 +151,6 @@ os_get_tick_ms
 os_get_timer_count
 os_get_waiting_task_count
 os_host_fault
-os_host_import_clear_all
-os_host_import_register
 os_host_load32
 os_host_load64
 os_host_memory_in_bounds
@@ -165,6 +164,7 @@ os_host_wait_begin
 os_host_wait_end
 os_host_write32
 os_host_write64
+os_import_add
 os_init
 os_loader_add
 os_memory_freed

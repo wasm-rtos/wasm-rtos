@@ -95,11 +95,8 @@ board's devices (`hw/docs/porting.md`).
 | Option | Default | Effect |
 |---|---|---|
 | `OS_HAS_PROCESSES` | 1 | `os_task_spawn*` and the guest `proc` interface (without it, `proc` calls return `-WR_EUNSUPPORTED`) |
-| `OS_HAS_FS` | 1 | virtual file system (`fs.h`) and file-based spawning |
-| `OS_FS_TAR` | `OS_HAS_FS` | read-only tar image driver |
 | `OS_FS_MAX_MOUNTS` | 8 | mount points |
 | `OS_FS_MAX_FILES` | 16 | open files per process |
-| `OS_HAS_WASI` | 1 | the WASI preview 1 calls (arguments, exit, clocks, standard streams, files) |
 | `OS_HAS_MEMORY_ACCOUNTING` | 0 | full per-task interpreter memory in `os_task_get_memory_usage` |
 | `OS_MAX_SPAWNED_TASKS` | 16 | processes alive at once |
 | `OS_ABI_MAX_HANDLES` | 32 | handles one program may hold |
@@ -107,8 +104,9 @@ board's devices (`hw/docs/porting.md`).
 | `OS_TASK_SLICE_FUEL` | 10000 | interpreter work per scheduler slice |
 | `OS_DEFAULT_STACK_SIZE` | 8 KiB | interpreter stack when neither creator nor program picks one |
 
-The file system needs 32-bit pointers; build 8-bit targets with
-`OS_HAS_FS=0`.
+The file system is there once a host mounts one (`os_fs_mount`); a build
+whose host mounts none carries none of it (decision 20). It needs 32-bit
+pointers: a host on an 8-bit chip mounts none.
 
 ### Devices
 
@@ -294,20 +292,30 @@ OsStatus os_queue_receive_wait(OsQueueHandle queue, void* out_item, uint32_t tim
 uint32_t os_queue_get_count(OsQueueHandle queue);
 ```
 
-### Host functions for programs
+### What programs import: tables added by a call
 
-A program imports a function the board gives it by module and name;
-arguments arrive in 32-bit slots, a pointer into the program's memory as
-its address.
+A program imports functions by module and name. They come from tables the
+host adds after `os_init`, asked in that order (decision 20): a build
+carries the tables its host adds and no others. The kernel's own
+interfaces are the first, added by `os_init`; WASI is a table too.
 
 ```c
+os_import_add(&os_wasi);   /* WASI preview 1: clocks, standard streams, arguments, random, exit, and the
+                            * file calls when a file system is mounted; other WASI calls answer ENOSYS */
+
 typedef WmHostFunction OsHostImportFunction;
 /* signature: the result's letter or v for none, then the parameters': "i(iI*)" is
  * i32 f(i32, i64, address); i i32, I i64, f f32, F f64, * an address in the program's memory */
-OsStatus os_host_import_register(const char* module_name, const char* import_name, const char* signature,
-                                 OsHostImportFunction function);
-void     os_host_import_clear_all(void);
-OsTaskHandle os_task_get_current(void);   /* inside one: the task that called it */
+typedef struct OsImport { const char* name; const char* signature; OsHostImportFunction function; } OsImport;
+typedef struct OsImports { const char* module; const OsImport* functions; uint32_t count;
+                           OsImportFind find; struct OsImports* next; } OsImports;
+/* find: NULL for a list; a table that finds its own (versions, several module names) answers there,
+ * and once more, absent, for a name no table has */
+typedef WmResult (*OsImportFind)(const WmModule* program, const char* module, uint32_t module_length,
+                                 const char* name, uint32_t name_length, int absent, WmFunc** out);
+#define OS_IMPORTS(MODULE, FUNCTIONS)   /* a table of a const array of OsImport */
+OsStatus os_import_add(OsImports* imports);   /* the table outlives os_shutdown */
+OsTaskHandle os_task_get_current(void);       /* inside a host function: the task that called it */
 
 /* One that makes the program wait: os_host_wait_begin(raw_return), then a waiting call
  * (os_queue_receive_wait, os_task_delay_ms), and return os_host_wait_end(); the program blocks,

@@ -5,7 +5,6 @@
 
 #include "os.h"
 
-#if OS_HAS_FS
 
 /*
  * Virtual file system. Programs see one tree through standard WASI calls
@@ -70,7 +69,6 @@ OsStatus os_fs_unmount(const char* path);
 OsStatus os_fs_stat(const char* path, OsFsStat* out_stat);
 OsStatus os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry);
 
-#if OS_FS_TAR
 /*
  * Read-only file system over a ustar archive (`tar -cf image.tar ...`).
  * File data is served in place, so an image in memory-mapped flash needs
@@ -87,7 +85,6 @@ typedef struct OsFsTar
 /* Validates every header; the image must stay valid while it is mounted. */
 OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size);
 extern const OsFsDriver os_fs_tar_driver;
-#endif
 
 /*
  * A program image opened by path. When the driver maps the file, bytes point
@@ -117,6 +114,5 @@ uint16_t os_fs_write_error(uint32_t fd);
 void os_fs_release_task(uint32_t task_id);
 void os_fs_shutdown(void);
 
-#endif /* OS_HAS_FS */
 
 #endif

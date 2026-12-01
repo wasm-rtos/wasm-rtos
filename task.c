@@ -752,18 +752,17 @@ void os_task_free(OsTaskHandle task)
 #if OS_HAS_PROCESSES
     /* The module was parsed in place, so its bytes outlive the runtime. */
     os_program_release(task->program);
-#if OS_HAS_FS
     free(task->image_path);
-#endif
     free(task->argv);
     if (task->spawned && g_os.spawned_task_count > 0U)
     {
         --g_os.spawned_task_count;
     }
 #endif
-#if OS_HAS_FS
-    os_fs_release_task(task->id);
-#endif
+    if (g_os.fs != NULL)
+    {
+        g_os.fs->release_task(task->id);
+    }
     free(task);
 }
 
@@ -1123,7 +1122,6 @@ OsStatus os_task_spawn(
     }
     return os_task_spawn_owned(out_task, program, argv_copy, argc, priority, stack_size);
 }
-#if OS_HAS_FS
 OsStatus os_task_spawn_path(
     OsTaskHandle* out_task,
     const char* path,
@@ -1143,6 +1141,11 @@ OsStatus os_task_spawn_path(
         (argc > 0U && argv == NULL) || argc > OS_PROC_MAX_ARGS)
     {
         return OS_STATUS_INVALID_ARGUMENT;
+    }
+    /* Files are there once a file system is mounted (decision 20). */
+    if (g_os.fs == NULL)
+    {
+        return OS_STATUS_UNSUPPORTED;
     }
 
     for (index = 0U; index < argc; ++index)
@@ -1170,7 +1173,7 @@ OsStatus os_task_spawn_path(
     memcpy(path_copy, path, strlen(path) + 1U);
 
     /* A file of the same contents as a loaded program is that program; it is read whole only if new. */
-    status = os_program_from_path(path, &program);
+    status = g_os.fs->program_from_path(path, &program);
     if (status == OS_STATUS_OK)
     {
         status = os_task_spawn_owned(out_task, program, argv_copy, argc > 0U ? argc : 1U, priority, stack_size);
@@ -1185,7 +1188,6 @@ OsStatus os_task_spawn_path(
     (*out_task)->image_path = path_copy;
     return OS_STATUS_OK;
 }
-#endif
 
 uint32_t os_task_get_parent_id(OsTaskHandle task)
 {

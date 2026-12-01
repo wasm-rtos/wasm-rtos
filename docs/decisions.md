@@ -1801,3 +1801,225 @@ As on paper.
   pass (24024 bytes a sleeper; 1270 ms of sleeps); 23 of 24, CoreMark
   does not fit as before; 10 programs at once and 500 round trips in
   75 ms as before; nothing leaked.
+
+## 20. What programs import is added by a call
+
+**Decided (2026-12-01); its first part built (tables, WASI).** The user:
+«я бы хотел уйти от define в пользу такого кода который может как
+включаться в код так и подключаться через wasm… и скорость и память по
+необходимости», and of this first step «тут и понятней и меньше кода».
+
+### Problem
+
+What a program imports reaches the kernel three ways:
+
+- **The kernel's own interfaces** (`handle`, `sync`, `timer`, `wait`,
+  `proc`): a table in flash (`g_abi_imports`), with `#if OS_HAS_FS` and
+  `#if OS_HAS_PROCESSES` inside it.
+- **WASI and files**: built in or not by `OS_HAS_WASI` and `OS_HAS_FS`,
+  looked up by a fixed chain in `os_resolve_host_import`, each link under
+  its own `#if`.
+- **The host's functions**: `os_host_import_register` allocates a node in
+  RAM and copies three strings into it for every function.
+
+Devices already join another way, by a call (`hw_gpio_add_pin`): a build
+carries the drivers its platform adds, and no flag says so.
+
+What it costs:
+
+- **Flash**: a host that only runs programs, on a Cortex-M4 at -O2,
+  140.9 KB; without files 8.0 KB less, without WASI 12.0 KB less, without
+  processes 6.2 KB less, without the three 121.8 KB. Only flags take them
+  out.
+- **Code**: 66 blocks of `#if OS_HAS_FS`, `OS_HAS_WASI` or
+  `OS_HAS_PROCESSES` in the kernel.
+- **Checks**: each set of flags is another build; the kernel's CI builds
+  9 of them, and a set no one builds is never run.
+- **RAM**: a node and three strings for each function a host registers.
+
+### Decision
+
+**One way: a table of functions under a module name, added by a call.**
+The functions are in flash; what the kernel keeps in RAM is the table's
+header, which links it to the others. A table not added is not linked:
+a build carries what its host adds, as with devices.
+
+```c
+/* A function a program can import: its name, its signature, the host function. */
+typedef struct OsImport
+{
+    const char* name;
+    const char* signature;
+    OsHostImportFunction function;
+} OsImport;
+
+/*
+ * For a table that finds its functions itself (several module names,
+ * versions): the function in *out, or *out NULL. With absent, asked after
+ * every table found none: what it answers then (WASI: ENOSYS).
+ */
+typedef WmResult (*OsImportFind)(const WmModule* program, const char* module, uint32_t module_length,
+                                 const char* name, uint32_t name_length, int absent, WmFunc** out);
+
+/* Functions under one module name (NULL: any), in flash; the header is the kernel's to link (next). */
+typedef struct OsImports
+{
+    const char* module;
+    const OsImport* functions;
+    uint32_t count;
+    OsImportFind find;
+    struct OsImports* next;
+} OsImports;
+
+#define OS_IMPORTS(MODULE, FUNCTIONS) \
+    { (MODULE), (FUNCTIONS), (uint32_t)(sizeof(FUNCTIONS) / sizeof((FUNCTIONS)[0])), NULL, NULL }
+
+/*
+ * Programs created after this may import the table's functions. Tables are
+ * searched in the order they were added, the first with the name links;
+ * the table must outlive os_shutdown().
+ */
+OsStatus os_import_add(OsImports* imports);
+```
+
+A host:
+
+```c
+static OS_HOST_FUNCTION(blink) { hw_gpio_write(led, args[0].i32); return NULL; }
+static const OsImport board[] = { {"blink", "(i)", blink} };
+static OsImports board_imports = OS_IMPORTS("board", board);
+
+os_init();                          /* the kernel's handle, sync, timer and wait */
+os_import_add(&os_wasi);            /* WASI; its file calls when a file system is mounted */
+os_processes_add();                 /* the proc interface: spawn, wait, exit codes (to be built) */
+os_import_add(&board_imports);
+```
+
+- **The kernel's interfaces** stay versioned as they are (a program
+  asking for a newer minor version gets its calls that this kernel lacks
+  as absent functions); `os_init` adds `handle`, `sync`, `timer` and
+  `wait`, which the scheduler needs anyway. `proc` is added by
+  `os_processes_add`, which also brings in what a process needs.
+- **Tables that find their own**: a table may give `find` instead of a
+  list, for names it decides itself (the kernel's versioned interfaces,
+  WASI's two module names). The kernel asks every table, then once more
+  the ones with `find`, absent: what they answer for a name no table has.
+- **WASI** is one table, `os_wasi`: the calls that need no file system
+  (wasm-rtos-vm's `wm_wasi`, the kernel saying what they mean on the
+  board) and the file calls on the file system mounted. Two tables were
+  considered (`os_wasi_files` apart): both have `fd_read`, `fd_seek`,
+  `fd_close`, and which answered would have hung on the order a host added
+  them. Asked last (absent), it answers any other WASI call with ENOSYS,
+  so a program built with a WASI C library loads; not added, a WASI
+  program does not load: its imports are missing, as for any import.
+- **Files**: the file system is there when a host mounts one
+  (`os_fs_mount`, a tar image by `os_fs_tar` and so on), not by a flag.
+- **Devices** stay as they are (`hw_gpio_add_pin`); **loaders** too
+  (`os_loader_add`, dylink by `os_dylink_add`).
+- **Goes**: `OS_HAS_FS`, `OS_HAS_WASI`, `OS_HAS_PROCESSES`, `OS_FS_TAR`,
+  `os_host_import_register` and `os_host_import_clear_all`, and the chain
+  in `os_resolve_host_import`: one loop over the tables added.
+- **In parts**: (a) the tables, `os_import_add`, the kernel's interfaces
+  and WASI as tables (`OS_HAS_WASI`, `os_host_import_register` go); (b)
+  the file system by mounting (`OS_HAS_FS`, `OS_FS_TAR` go); (c)
+  processes by `os_processes_add` (`OS_HAS_PROCESSES` goes): the
+  scheduler reaps processes and a task holds a process's state only
+  through what that call adds, so that a host without processes carries
+  neither the code nor the RAM in every task.
+
+**The same names from a .wasm module, the next steps.** A program cannot
+tell a native table from a module that exports the same names. What
+decides how a module joins is memory: most calls pass addresses in the
+calling program's memory (`fd_write` its `iovec`s), which a module with a
+memory of its own cannot read. So a module joins one of two ways.
+
+- **As a library: an instance for each program, in its memory.** The
+  module is a `dylink.0` library; the dylink loader places it in the
+  program's memory and links its exports to the program's imports, as it
+  links libraries now. The program's addresses are the library's too, and
+  a call goes from instance to instance inside the interpreter, in both
+  loops (wasm-rtos-vm decision 23), with no copy. Its own calls down (the
+  console, the clocks) are imports from native tables, as any program's.
+  The module is parsed once and shared, its code a cache as any; each
+  program has its instance, and the instances linked to a program are in
+  its snapshot and swap out with it (decision 17). For WASI, the C
+  library and the like, where each program has its own state (its file
+  descriptors).
+
+  ```c
+  os_dylink_add();
+  os_import_add_module("wasi_snapshot_preview1", wasi_so, wasi_so_size);   /* in flash, or read from a card */
+  ```
+
+- **As a service: one task for all, by messages.** For what is shared
+  by the whole system (a file system on a card, a network): the module is
+  a task of its own, with its own memory; programs reach it through named
+  queues, requests and replies copied. A call costs a message and a
+  switch of task; the service is isolated (if it fails, the system
+  does not) and swaps out as any task. The kernel has all of this; what
+  is new is only the messages a service understands.
+
+| | Native table | Module as a library | Module as a service |
+|---|---|---|---|
+| Its code | the firmware's flash | a module in flash or on a card, parsed once | a module, a task |
+| The program's memory | read directly | the same memory | not seen: copies |
+| A call | a C call | a call between instances, interpreted | a message and a switch |
+| RAM | none | an instance for each program | one task |
+| For | everything hot | WASI, libraries | files, network, shared state |
+
+The first step builds native tables only; libraries next (the dylink
+loader as it is, `os_import_add_module`); services by their messages.
+
+### Why
+
+- **Smaller where a host needs less, with no flag**: the linker leaves
+  out what is not added, as with devices.
+- **Less code, one way**: the three ways become one table and one loop;
+  the 66 `#if` blocks go.
+- **Checked as it runs**: one build has every part, and a test adds them
+  one by one in the program that runs; the CI's builds by flags go.
+- **No RAM per function**: the functions are in flash; a table's header
+  is 16 bytes on a 32-bit chip.
+- **Speed**: a program's imports are linked once, when it is made; calls
+  go straight to the host function, as now.
+
+### Instead
+
+- **Flags as now**: no code runs to choose, but each set is a build of
+  its own, and the code says `#if` where it means "if added".
+- **Names registered at run time, as `os_host_import_register`**: RAM for
+  every function, and the code of every part linked whether used or not.
+- **Weak symbols**: a part present or not by the linker alone; it depends
+  on the toolchain, which the engine does not (vm decision 5).
+
+### Built (part a)
+
+- A host that only runs programs, Cortex-M4 at -O2, newlib-nano: 129.0 KB
+  without `os_import_add(&os_wasi)`, 141.1 KB with it (140.9 KB before,
+  WASI built in): 12.1 KB less with no flag; the one loop over the tables
+  costs 0.2 KB.
+- wasm-rtos-tests: the 44 tests whose programs use WASI add `os_wasi`;
+  the 6 that registered functions add tables; `wasi_puts` checks a WASI
+  program does not load without `os_wasi`, and `custom_import` that of
+  two tables with one name the first added links it. The kernel's 92
+  tests pass, also sanitized; dylink's 68 checks; every example.
+
+### Built (part b)
+
+- The file system is there once a host mounts one: the first
+  `os_fs_mount` sets `g_os.fs`, the file system's calls the rest of the
+  kernel makes (a task's files released and saved, WASI's file calls,
+  a program from a path); `OS_HAS_FS` and `OS_FS_TAR` go, and their 30
+  `#if` blocks. dylink's library directory joined so already
+  (`os_dylink_set_directory`); its guards go.
+- A saved system (`OS_SYSTEM_VERSION` 3) always holds a task's open
+  files, none without a file system; read where none is mounted, one
+  saved with files open is refused, as one of other features was.
+- Cortex-M4, -O2: with `os_wasi` and nothing mounted 133.7 KB (141.1 KB
+  in part a: the file system came with WASI); with a tar image mounted
+  146.0 KB; adding nothing 127.2 KB.
+- `abi_freeze` mounts an empty tar image to have files, its minimal copy
+  mounts none (it was built without them); the kernel's 92 tests, dylink's
+  68 checks.
+- Part (c), and Xtensa and AVR, measured when built.
+
