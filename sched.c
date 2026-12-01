@@ -708,6 +708,7 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
         /* No room even after some was made: it waits, swapped out, for RAM a task gives up (decision 19). */
         if (status == OS_STATUS_OUT_OF_MEMORY && os_page_wait_begin(task) == OS_STATUS_OK)
         {
+            task->wait_bits = 1U;
             os_clear_last_error();
             return OS_TASK_RUN_SUSPENDED;
         }
@@ -787,9 +788,13 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
         return OS_TASK_RUN_FUEL_EXHAUSTED;
     }
 
-    /* The program touched a frame the page store reads in the background: it waits, the access runs again. */
-    if (result == wm_page_wait && os_page_wait_begin(task) == OS_STATUS_OK)
+    /*
+     * The program touched a frame the page store reads in the background, or found no heap for its code: it
+     * waits, for the read or for RAM a task gives up (decision 19, wait_bits), and goes on where it stood.
+     */
+    if ((result == wm_page_wait || result == wm_memory_wait) && os_page_wait_begin(task) == OS_STATUS_OK)
     {
+        task->wait_bits = result == wm_memory_wait;
         os_clear_last_error();
         g_os.preempt_requested = 0U;
         task->wasm_needs_resume = 1U;
@@ -1013,14 +1018,14 @@ void os_page_wait_end(uint32_t task_id)
     os_recalculate_task_counters();
 }
 
-void os_swapped_wait_end(void)
+void os_memory_wait_end(void)
 {
     OsTaskHandle task = NULL;
     uint8_t woke = 0U;
 
     for (task = g_os.task_list; task != NULL; task = task->next)
     {
-        if (task->swapped && task->state == OS_TASK_WAITING && task->wait_type == OS_TASK_WAIT_PAGE)
+        if (task->state == OS_TASK_WAITING && task->wait_type == OS_TASK_WAIT_PAGE && task->wait_bits)
         {
             os_complete_task_wait(task, OS_STATUS_OK, 0U);
             woke = 1U;

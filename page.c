@@ -937,7 +937,8 @@ static OsStatus os_page_image_move(OsPageImage* image, void* context)
         {
             continue;
         }
-        if (buffer == NULL && (buffer = (uint8_t*)malloc(wm_frame_size())) == NULL)
+        /* A frame as the programs' are (vm wm_frame_get): the pager makes room for it when the heap is short. */
+        if (buffer == NULL && (buffer = wm_frame_get()) == NULL)
         {
             return OS_STATUS_OUT_OF_MEMORY;
         }
@@ -953,7 +954,7 @@ static OsStatus os_page_image_move(OsPageImage* image, void* context)
         }
         image->slots[i] = slot;
     }
-    free(buffer);
+    wm_frame_put(buffer);
     return status;
 }
 
@@ -1166,18 +1167,22 @@ OsStatus os_page_image_save(OsPageImage* image, WmRuntime* runtime, WmInstance* 
     memset(image, 0, sizeof(*image));
     memset(&stream, 0, sizeof(stream));
     stream.image = image;
-    stream.buffer = (uint8_t*)malloc(OS_PAGE_SLOT_BYTES);
-    if (!g_page.on || stream.buffer == NULL)
+    if (!g_page.on)
     {
-        free(stream.buffer);
-        return g_page.on ? OS_STATUS_OUT_OF_MEMORY : OS_STATUS_UNSUPPORTED;
+        return OS_STATUS_UNSUPPORTED;
+    }
+    /* A frame as the programs' are (vm wm_frame_get): the pager makes room for it when the heap is short. */
+    stream.buffer = wm_frame_get();
+    if (stream.buffer == NULL)
+    {
+        return OS_STATUS_OUT_OF_MEMORY;
     }
     *out_result = wm_snapshot_write_state(runtime, instance, os_page_image_put, &stream);
     if (*out_result == NULL && stream.used > 0U)
     {
         stream.status = os_page_image_flush(&stream);
     }
-    free(stream.buffer);
+    wm_frame_put(stream.buffer);
     if (*out_result != NULL || stream.status != OS_STATUS_OK)
     {
         os_page_image_drop(image);
@@ -1192,13 +1197,13 @@ OsStatus os_page_image_load(const OsPageImage* image, WmRuntime* runtime, WmInst
 
     memset(&stream, 0, sizeof(stream));
     stream.source = image;
-    stream.buffer = (uint8_t*)malloc(OS_PAGE_SLOT_BYTES);
+    stream.buffer = wm_frame_get();
     if (stream.buffer == NULL)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
     *out_result = wm_snapshot_read(runtime, instance, os_page_image_get, &stream);
-    free(stream.buffer);
+    wm_frame_put(stream.buffer);
     if (stream.status != OS_STATUS_OK)
     {
         return stream.status;

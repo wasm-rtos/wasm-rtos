@@ -770,12 +770,13 @@ OsStatus os_task_swap_out(OsTaskHandle task);
 
 /*
  * Bring a swapped-out task back now. The scheduler does this by itself before
- * the task's next slice. Short of RAM, the code cache's records go, then a
- * task left alone (waiting with no deadline or one a second away or more,
- * of a priority not above) is swapped out; with still no room the task
- * waits, swapped out, until a task ends, is deleted or swaps out
- * (OS_STATUS_OUT_OF_MEMORY here). Any other failure (the page store's)
- * ends it with OS_TASK_EXIT_WASM_ERROR and the error phase "swap_in".
+ * the task's next slice. Short of RAM, a task left alone (waiting with no
+ * deadline or one a second away or more, of a priority not above) is
+ * swapped out; with still no room the task waits, swapped out, until a
+ * task ends, is deleted or swaps out (OS_STATUS_OUT_OF_MEMORY here). A
+ * running task short of heap for its code waits the same way. Any other
+ * failure (the page store's) ends it with OS_TASK_EXIT_WASM_ERROR and the
+ * error phase "swap_in".
  */
 OsStatus os_task_swap_in(OsTaskHandle task);
 

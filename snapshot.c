@@ -519,16 +519,13 @@ OsStatus os_task_swap_in(OsTaskHandle task)
     }
     has_state = task->swap_image.count > 0U;
 
-    /* The new instance is made on the memory its store kept (os_task_create_wasm). */
+    /* The new instance is made on the memory its store kept, and its state read over it (os_task_create_wasm). */
     status = os_task_create_wasm(task, task->wasm_bytes, task->wasm_size, task->entry_function_name,
                                  task->stack_size);
-    if (status == OS_STATUS_OK && has_state)
-    {
-        status = os_page_image_load(&task->swap_image, task->wasm_runtime, task->wasm_instance, &result);
-    }
     if (status != OS_STATUS_OK)
     {
         /* The state and the memory stay; the task can be brought back later. */
+        result = os_get_last_error_result();
         os_task_drop_wasm(task, 1U);
         os_set_last_error(task, "swap_in", result != NULL ? result : "cannot recreate the runtime", status);
         return status;
