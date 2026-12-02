@@ -178,10 +178,6 @@ WmResult os_program_module_take(OsProgram* program, WmModule** out_module)
             return result;
         }
         wm_module_on_unused(program->module, os_program_module_unused, program);
-        if (g_os.code != NULL)
-        {
-            g_os.code->module_loaded(program->module, program->bytes, program->size, &program->code);
-        }
     }
     *out_module = program->module;
     return NULL;

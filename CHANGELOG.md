@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Code images for every module** (decision 11, 2026-12-02; wasm-rtos-vm
+  decision 31): the interpreter tells the code stores of each module it
+  loads and frees, so a loader's libraries (dylink.0) get images as
+  programs do. Before, only modules the kernel parsed itself had them.
 - **The interpreter's register loop is added by a call** (wasm-rtos-vm
   decision 29): a host that wants programs two to three times faster calls
   `wm_fast_add()` at start; without it every program runs in place and the

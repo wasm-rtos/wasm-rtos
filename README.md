@@ -452,9 +452,9 @@ void     os_memory_freed(void);
 
 ### Code in flash
 
-A code store keeps programs' decoded code in storage the processor reads
-(flash, PSRAM), written while nothing runs; programs then run their code
-from there with no RAM for it.
+A code store keeps decoded code in storage the processor reads (flash,
+PSRAM), written while nothing runs; programs and the libraries a loader
+links to them then run their code from there with no RAM for it.
 
 ```c
 typedef struct OsCodeStore
@@ -472,7 +472,7 @@ typedef struct OsCodeStoreStats
     uint32_t size;
     uint32_t used;   /* bytes of images and their headers */
     uint32_t images; /* images in it, of this firmware or an older one */
-    uint32_t mapped; /* programs mapped from it since the store was added */
+    uint32_t mapped; /* modules mapped from it since the store was added */
 } OsCodeStoreStats;
 OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority);
 OsStatus os_code_store_priority(const OsCodeStore* store, uint32_t priority);

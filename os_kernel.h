@@ -20,22 +20,6 @@
 
 /* A program processes share (program.c). */
 typedef struct OsProgram OsProgram;
-/* A module's code image (decision 11): the CRC-32 of the bytes it was parsed from once known, and the image's state. */
-typedef struct OsCodeImage
-{
-    uint32_t crc;
-    uint8_t crc_known;
-    uint8_t state;
-} OsCodeImage;
-
-enum
-{
-    OS_CODE_IMAGE_NONE = 0,   /* not looked for yet */
-    OS_CODE_IMAGE_MAPPED = 1, /* its module runs from its image */
-    OS_CODE_IMAGE_WANTED = 2, /* none found: to be written */
-    OS_CODE_IMAGE_NOT = 3     /* none can be: no room, or not predecoded */
-};
-
 /*
  * Code stores' part in the rest of the kernel (decision 11): there once a
  * host adds one (os_code_store_add), NULL before; a build whose host adds
@@ -43,8 +27,6 @@ enum
  */
 typedef struct OsCodeHooks
 {
-    /* A module was just parsed from bytes: map its image from a store, or note it wants one. */
-    void (*module_loaded)(WmModule* module, const uint8_t* bytes, uint32_t size, OsCodeImage* image);
     OsStatus (*write_pending)(void);
     void (*shutdown)(void);
 } OsCodeHooks;
@@ -409,15 +391,11 @@ struct OsTask
     uint64_t fuel_used;
     /* Fuel a stop request took back during the current slice; it was not spent. */
     uint64_t fuel_taken_back;
-    /* The code image of the module it parsed for itself (not a program's): decision 11. */
-    OsCodeImage code;
 
     /* Started through os_task_spawn: its process state; NULL for a task the host made. */
     OsProcess* process;
     /* The child it waits for (OS_TASK_WAIT_CHILD): any task may start children. */
     uint32_t wait_child_id;
-    /* The module came from the program. */
-    uint8_t module_shared;
 
     /* Swapped out: the interpreter state is in swap storage, not RAM. */
     uint8_t swapped;
@@ -506,7 +484,6 @@ struct OsProgram
     uint32_t references;
     /* Parsed while one of them has an instance: the engine says when the last goes (decision 18). */
     WmModule* module;
-    OsCodeImage code;
 };
 
 /* The programs loaded now, linked through next. */

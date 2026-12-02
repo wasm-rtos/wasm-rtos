@@ -702,9 +702,11 @@ OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t
 
 /*
  * Code stores (docs/decisions.md, 11): storage the processor reads as
- * memory (internal flash mapped as data, PSRAM) where programs' decoded
+ * memory (internal flash mapped as data, PSRAM) where modules' decoded
  * code is kept as code images, so it needs no RAM: a function without
- * records in RAM runs from its program's image. Added at start, before
+ * records in RAM runs from its module's image. Every module the
+ * interpreter loads has one, a program's or a loader's library
+ * (wasm-rtos-vm decision 31). Added at start, before
  * programs load, and never removed. A store found more than three
  * quarters full is erased then; images are written again as programs
  * load. base stays valid and readable all the time; erase (NULL for RAM)
@@ -746,7 +748,7 @@ typedef struct OsCodeStoreStats
     uint32_t size;
     uint32_t used;   /* bytes of images and their headers */
     uint32_t images; /* images in it, of this firmware or an older one */
-    uint32_t mapped; /* programs mapped from it since the store was added */
+    uint32_t mapped; /* modules mapped from it since the store was added */
 } OsCodeStoreStats;
 OsStatus os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out_stats);
 
