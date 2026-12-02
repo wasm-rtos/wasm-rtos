@@ -797,18 +797,10 @@ static WmResult os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes
         {
             return result;
         }
-        task->module_shared = 1U;
         return NULL;
     }
-    {
-        /* The task's own: in its store, charged to it. */
-        WmResult result = wm_module_load(&task->wasm_module, task->store, wasm_bytes, wasm_size);
-        if (result == NULL && g_os.code != NULL)
-        {
-            g_os.code->module_loaded(task->wasm_module, wasm_bytes, wasm_size, &task->code);
-        }
-        return result;
-    }
+    /* The task's own: in its store, charged to it. */
+    return wm_module_load(&task->wasm_module, task->store, wasm_bytes, wasm_size);
 }
 
 
@@ -1291,7 +1283,6 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
     task->wasm_instance = NULL;
     task->wasm_runtime = NULL;
     task->wasm_module = NULL;
-    task->module_shared = 0U;
     free(task->wasm_results);
     task->wasm_results = NULL;
 }

@@ -777,15 +777,16 @@ Up to `OS_CODE_MAX_STORES` (2). The port adds them: on an ESP32 an app
 partition mapped as data (`esp_partition_mmap`) and, where there is one,
 PSRAM; on a Black Pill the last flash sectors.
 
-- **One image a module's bytes**: a program's module, shared by its
-  processes (decision 9), or the module a task the host made from its
-  own bytes parses for itself. When a module is parsed, the stores are
+- **One image a module's bytes**: any module the interpreter loads (since
+  2026-12-02, below: a program's, shared by its processes (decision 9),
+  the module a task the host made from its own bytes parses for itself, a
+  loader's library). When a module is parsed, the stores are
   searched for an image of its bytes, by their size and CRC-32, and it is
   mapped (`wm_code_image_map`) before the first instance: then nothing is
   predecoded to start. Tasks of the same bytes find the same image; it is
   looked for again just before one is written. The interpreter refuses an image of another build
   or module; the kernel then treats it as missing.
-- **Written once, in the background.** A program without an image is
+- **Written once, in the background.** A module without an image is
   noted; the scheduler writes its image when no task is ready
   (`wm_code_image_write` through the store's `write`), into the store with
   the highest priority that has room, and maps it. Writing CoreMark's
@@ -851,6 +852,39 @@ PSRAM; on a Black Pill the last flash sectors.
   makes parse their own (decision 9), not code. With images written while
   tasks slept 100 ms, ten such sleeps took 1077 ms: hence
   `OS_CODE_QUIET_MS`.
+
+### Every module (2026-12-02)
+
+The user, on whether libraries get images: «а 1 работает для любых OsLoad
+мы же делали так чтобы можно было хоть в dylink хоть потом с нашей
+собственной либы это грузить»; on the way: «делай».
+
+- **The gap**: the kernel looked for an image where it parsed a module
+  itself, for a program and for a task's own bytes. A loader (decision 16)
+  parses its libraries itself (`wm_module_load`), so dylink.0 libraries,
+  and those of any loader after it, never had one, and ran two to three
+  times slower once the code cache let them go.
+- **The interpreter tells** (wasm-rtos-vm decision 31): the first code
+  store sets `wm_set_code_images`, and the interpreter says of every
+  module it loads, whoever loads it, and of every one it frees. The image
+  is looked for then; a module without one is kept in a list of those that
+  want one, until its image is written or it is freed. The kernel's two
+  places that parsed and then looked, and a task's and a program's record
+  of their image, are gone; so is `module_shared`, which only kept a
+  program's module from being looked at twice.
+- **Instead**: a call of the kernel's for loaders (`os_module_load` in
+  place of `wm_module_load`): each loader, now and later, would have to
+  know of it, which is how dylink's libraries were missed.
+- **What it costs**: a module's CRC is found each time it is loaded where
+  a store has an image of its size (before, once a program or task): 0.04
+  ms for CoreMark's 7.8 KB on a Mac, twice the parse, against predecoding
+  it saves. A module whose image could not be written (no room) is tried
+  again after it is loaded again.
+- **Checks**: `code_store` also loads a module itself, outside any task:
+  noted, forgotten when freed before an instance, written and mapped with
+  one, mapped when loaded anew (31 checks). wasm-rtos-dylink's test: with a
+  code store in RAM, a linked task's program and library both get their
+  image, and a later task maps both (main: only the program's).
 
 ## 12. Frames compressed in RAM, a page store above slower ones
 
