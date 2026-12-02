@@ -854,7 +854,8 @@ static OsStatus os_task_build(
         WmMemory* kept_memory = kept;
         void* process = NULL;
         WmInstance* instance = NULL;
-        result = loader->build(loader->context, task->store, task->wasm_module, kept_memory, os_loader_host_import,
+        result = loader->build(loader->context, task->store, task->wasm_module,
+                               task->process != NULL ? task->process->image_path : NULL, kept_memory, os_loader_host_import,
                                NULL, &process, &instance);
         if (result == os_not_mine)
         {

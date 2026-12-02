@@ -353,6 +353,10 @@ WmResult os_host_wait_end(void);
  *          memory is NULL, or, back from swap, the program's memory the
  *          store kept with its bytes: build on it
  *          (wm_instance_new_with_memory) and write nothing into it.
+ *          path is the one the program was started by (os_task_spawn_path,
+ *          a guest's spawn-path), NULL for a program given as bytes: where
+ *          its own files are ($ORIGIN, wasm-rtos-dylink decision 4). It
+ *          stays valid during build only.
  *          process is the loader's own, given back to start and free.
  *   start  what build left to run: start functions, relocations,
  *          constructors. Called once, as the kernel starts any program;
@@ -371,8 +375,8 @@ extern const char os_not_mine[];
 
 typedef struct OsLoader
 {
-    WmResult (*build)(void* context, WmStore* store, WmModule* program, WmMemory* memory, WmResolver host,
-                      void* host_context, void** out_process, WmInstance** out_instance);
+    WmResult (*build)(void* context, WmStore* store, WmModule* program, const char* path, WmMemory* memory,
+                      WmResolver host, void* host_context, void** out_process, WmInstance** out_instance);
     WmResult (*start)(void* process, WmRuntime* runtime);
     void (*free)(void* process);
     void* context;

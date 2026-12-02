@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A loader is told the program's path** (decision 16, 2026-12-02):
+  `OsLoader.build` gets the path the program was started by, NULL for one
+  given as bytes, so wasm-rtos-dylink finds libraries where the program's
+  runtime paths say, `$ORIGIN` its directory (its decision 4).
 - **Code images for every module** (decision 11, 2026-12-02; wasm-rtos-vm
   decision 31): the interpreter tells the code stores of each module it
   loads and frees, so a loader's libraries (dylink.0) get images as
