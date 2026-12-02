@@ -106,6 +106,11 @@ OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
+    /* Code images are the register loop's records (wasm-rtos-vm decision 29): a store adds the loop. */
+    if (wm_fast_add() != NULL)
+    {
+        return OS_STATUS_UNSUPPORTED;
+    }
     slot = &g_code_stores[g_code_store_count];
     memset(slot, 0, sizeof(*slot));
     slot->store = store;
