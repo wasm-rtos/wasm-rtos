@@ -1024,11 +1024,13 @@ static const char* os_process_name_from_argv(char** argv, uint32_t argc)
 }
 
 /* Takes the reference to program and ownership of argv on every path. */
+/* Takes program, argv and path (the one it was started by, or NULL), whatever it returns. */
 static OsStatus os_task_spawn_owned(
     OsTaskHandle* out_task,
     OsProgram* program,
     char** argv,
     uint32_t argc,
+    char* path,
     uint32_t priority,
     uint32_t stack_size
 )
@@ -1042,6 +1044,7 @@ static OsStatus os_task_spawn_owned(
     {
         os_program_release(program);
         free(argv);
+        free(path);
         os_set_last_error(parent, "spawn", "process limit reached", OS_STATUS_LIMIT_REACHED);
         return OS_STATUS_LIMIT_REACHED;
     }
@@ -1050,11 +1053,14 @@ static OsStatus os_task_spawn_owned(
     {
         os_program_release(program);
         free(argv);
+        free(path);
         return OS_STATUS_OUT_OF_MEMORY;
     }
     process->program = program;
     process->argv = argv;
     process->argc = argc;
+    /* Before the task is built: a loader finds the program's own files by it (decision 16). */
+    process->image_path = path;
     process->parent_id = parent != NULL ? parent->id : 0U;
     /* Host-spawned processes stay until the host deletes them, like os_task_create. */
     process->auto_reap = parent != NULL ? 1U : 0U;
@@ -1137,7 +1143,7 @@ OsStatus os_task_spawn(
         free(argv_copy);
         return status;
     }
-    return os_task_spawn_owned(out_task, program, argv_copy, argc, priority, stack_size);
+    return os_task_spawn_owned(out_task, program, argv_copy, argc, NULL, priority, stack_size);
 }
 OsStatus os_task_spawn_path(
     OsTaskHandle* out_task,
@@ -1197,17 +1203,12 @@ OsStatus os_task_spawn_path(
     status = g_os.fs->program_from_path(path, &program);
     if (status == OS_STATUS_OK)
     {
-        status = os_task_spawn_owned(out_task, program, argv_copy, argc > 0U ? argc : 1U, priority, stack_size);
-        argv_copy = NULL;
+        return os_task_spawn_owned(out_task, program, argv_copy, argc > 0U ? argc : 1U, path_copy, priority,
+                                   stack_size);
     }
-    if (status != OS_STATUS_OK)
-    {
-        free(argv_copy);
-        free(path_copy);
-        return status;
-    }
-    (*out_task)->process->image_path = path_copy;
-    return OS_STATUS_OK;
+    free(argv_copy);
+    free(path_copy);
+    return status;
 }
 
 uint32_t os_task_get_parent_id(OsTaskHandle task)

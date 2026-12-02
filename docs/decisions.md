@@ -1429,6 +1429,15 @@ Written on `wm.h` and `os.h` only. A build that does not call
   it was saved with), the whole system saved and restored after a deep
   sleep, and without `os_dylink_add` the program does not load.
 
+### The program's path (2026-12-02)
+
+`build` gets the path the program was started by (`os_task_spawn_path`, a
+guest's spawn-path), NULL for a program given as bytes: a loader finds
+the program's own files by it (wasm-rtos-dylink decision 4: `$ORIGIN`
+of the program's runtime paths, its libraries' directory). The path is the
+process's (`image_path`), now set before the task is built, so a swap-in
+and a restored system build with the same path.
+
 ## 17. A loader's task swaps out as any
 
 **Decided and built (2026-11-27).** The user: «да делай своп». Decision 16 left
