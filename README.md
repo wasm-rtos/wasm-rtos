@@ -181,6 +181,10 @@ typedef struct OsValue
 OsStatus os_init(void);
 void     os_shutdown(void);
 OsStatus os_schedule(void);   /* run the programs, a slice at a time */
+/* The interpreter's register loop (wasm-rtos-vm): programs 2-3 times faster; before they are made. Without it they run in place and it is not linked. */
+WmResult wm_fast_add(void);
+/* Paging (wasm-rtos-vm): a program's memory in frames when the heap has no block that large; a page store adds it. Without it memory is one block. */
+WmResult wm_paging_add(void);
 
 /* The board's millisecond clock; arm_wakeup and cancel_wakeup, both or neither, let the board sleep until due. */
 typedef uint32_t (*OsClockNowMsFunction)(void* context);

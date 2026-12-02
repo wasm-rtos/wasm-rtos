@@ -10,7 +10,10 @@
 /*
  * What a host uses it adds by a call, and a build carries only that: WASI
  * and other imports (os_import_add), a file system (os_fs_mount, fs.h),
- * processes (os_processes_add), page stores and code stores.
+ * processes (os_processes_add), page stores and code stores; and the
+ * interpreter's register loop, two to three times faster than running in
+ * place (wm_fast_add, before os_init's programs are made), and its paging,
+ * which a page store adds (wm_paging_add: memory in frames on a cut-up heap).
  */
 /* Finite delays, timeouts, and timer periods must not exceed INT32_MAX. */
 #define OS_WAIT_FOREVER UINT32_MAX
@@ -730,7 +733,11 @@ typedef struct OsCodeStore
 #define OS_CODE_QUIET_MS 500U
 #endif
 
-/* A new image goes to the store with the highest priority that has room. */
+/*
+ * A new image goes to the store with the highest priority that has room.
+ * Images are the register loop's records: the first store adds the loop
+ * (wm_fast_add); OS_STATUS_UNSUPPORTED where the interpreter has none (AVR).
+ */
 OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority);
 OsStatus os_code_store_priority(const OsCodeStore* store, uint32_t priority);
 typedef struct OsCodeStoreStats

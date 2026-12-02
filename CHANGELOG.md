@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The interpreter's register loop is added by a call** (wasm-rtos-vm
+  decision 29): a host that wants programs two to three times faster calls
+  `wm_fast_add()` at start; without it every program runs in place and the
+  loop is not linked (Cortex-M4, a host that only runs programs: 105.5 to
+  70.6 KB of flash). `os_code_store_add` adds it, as code images are its
+  records.
+- **The interpreter's paging is added by a call** (wasm-rtos-vm decision
+  30): `wm_paging_add()`, or a page store, which adds it. Without it a
+  program's memory is one block from the heap or the program is not made;
+  a host whose heap may be cut up adds the call (Cortex-M4, a host that
+  only runs programs, with neither: 64.9 KB of flash).
 - **The last two kernel options go** (decision 20):
   `OS_HAS_MEMORY_ACCOUNTING` (`interpreter_bytes` in
   `os_task_get_memory_usage` is there whenever the interpreter is built
