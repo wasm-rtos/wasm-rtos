@@ -96,7 +96,6 @@ board's devices (`hw/docs/porting.md`).
 |---|---|---|
 | `OS_FS_MAX_MOUNTS` | 8 | mount points |
 | `OS_FS_MAX_FILES` | 16 | open files per process |
-| `OS_HAS_MEMORY_ACCOUNTING` | 0 | full per-task interpreter memory in `os_task_get_memory_usage` |
 | `OS_MAX_SPAWNED_TASKS` | 16 | processes alive at once |
 | `OS_ABI_MAX_HANDLES` | 32 | handles one program may hold |
 | `HW_MAX_DRIVERS` | 16 | drivers at once |
