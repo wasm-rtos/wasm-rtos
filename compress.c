@@ -17,8 +17,6 @@
 
 #include <string.h>
 
-#if OS_HAS_COMPRESSED_STORE
-
 #define OS_COMPRESS_CHUNK 128U
 #define OS_COMPRESS_NONE 0xFFFFU
 /* A slot's size: what a frame of one word repeated is marked with. */
@@ -339,5 +337,3 @@ OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t
     out_store->drop = os_compress_drop;
     return OS_STATUS_OK;
 }
-
-#endif

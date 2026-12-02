@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The last two kernel options go** (decision 20):
+  `OS_HAS_MEMORY_ACCOUNTING` (`interpreter_bytes` in
+  `os_task_get_memory_usage` is there whenever the interpreter is built
+  with `WM_STORE_BYTES=1`, 0 otherwise) and `OS_HAS_COMPRESSED_STORE`
+  (`os_page_store_compressed` is in every build; a host that does not
+  call it carries none of it).
 - **Processes are there once a host adds them** (decision 20):
   `OS_HAS_PROCESSES` is gone; a host calls `os_processes_add()` after
   `os_init`. Without it `os_task_spawn` and `os_task_spawn_path` answer

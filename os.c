@@ -363,10 +363,6 @@ OsStatus os_read_app_metadata(const uint8_t* bytes, uint32_t size, OsAppMetadata
 }
 
 
-#if OS_HAS_MEMORY_ACCOUNTING && !WM_STORE_BYTES
-#error "OS_HAS_MEMORY_ACCOUNTING reports what the task's store counts: build the interpreter with WM_STORE_BYTES=1"
-#endif
-
 /*
  * The interpreter asks before a task's memory or a table is made or grows (vm decision 25): bytes is what the
  * task's memories and tables would then hold. A store that is no task's (a loader's own, a host's) may grow.
@@ -422,14 +418,12 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
         out_usage->code_bytes = wm_module_code_bytes(task->wasm_module);
     }
     out_usage->stack_peak_bytes = os_task_stack_peak(task);
-#if OS_HAS_MEMORY_ACCOUNTING
-    /* The task's store (decision 18): what is shared is charged to none. */
+    /* The task's store (decision 18): what is shared is charged to none; 0 without WM_STORE_BYTES. */
     if (task->store != NULL)
     {
         out_usage->interpreter_bytes = (uint32_t)wm_store_bytes(task->store);
         out_usage->interpreter_peak_bytes = (uint32_t)wm_store_peak_bytes(task->store);
     }
-#endif
     /* The kernel's copy of the program: shared with its other processes, reported for each. */
     if (task->process != NULL)
     {

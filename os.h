@@ -11,20 +11,7 @@
  * What a host uses it adds by a call, and a build carries only that: WASI
  * and other imports (os_import_add), a file system (os_fs_mount, fs.h),
  * processes (os_processes_add), page stores and code stores.
- * Build option, off unless defined to 1:
- *   OS_HAS_MEMORY_ACCOUNTING  all interpreter memory per task in os_task_get_memory_usage
  */
-#ifndef OS_HAS_MEMORY_ACCOUNTING
-#define OS_HAS_MEMORY_ACCOUNTING 0
-#endif
-/* A page store that keeps frames compressed in RAM (decision 12): not on AVR, which has no paging. */
-#ifndef OS_HAS_COMPRESSED_STORE
-#if defined(__AVR__)
-#define OS_HAS_COMPRESSED_STORE 0
-#else
-#define OS_HAS_COMPRESSED_STORE 1
-#endif
-#endif
 /* Finite delays, timeouts, and timer periods must not exceed INT32_MAX. */
 #define OS_WAIT_FOREVER UINT32_MAX
 
@@ -699,7 +686,6 @@ typedef struct OsPageStats
 
 OsStatus os_page_get_stats(OsPageStats* out_stats);
 
-#if OS_HAS_COMPRESSED_STORE
 /*
  * A page store that keeps frames compressed in RAM, in region (bytes long,
  * 4-byte aligned), as zram does (docs/decisions.md, 12): set up into
@@ -710,7 +696,6 @@ OsStatus os_page_get_stats(OsPageStats* out_stats);
  * bytes.
  */
 OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
-#endif
 
 /*
  * Code stores (docs/decisions.md, 11): storage the processor reads as
@@ -842,8 +827,8 @@ OsStatus os_task_get_return_values(
  * exactly in every build. interpreter_bytes is everything the interpreter
  * allocated for the task, its store's (decision 18: stack, memory, the
  * module it parsed for itself, tables, names, types and the like), and
- * needs OS_HAS_MEMORY_ACCOUNTING=1 with the interpreter built with
- * WM_STORE_BYTES=1 (a header before each of its allocations); otherwise
+ * needs the interpreter built with WM_STORE_BYTES=1 (a header before
+ * each of its allocations); otherwise
  * it is 0 and total_bytes
  * leaves that metadata out. A program's module shared by its processes,
  * host functions and WASI's are the engine's, in no task's. Predecoded code is a cache every

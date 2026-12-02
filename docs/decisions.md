@@ -2070,3 +2070,15 @@ loader as it is, `os_import_add_module`); services by their messages.
 - Cortex-M4, -O2, a host that only runs programs: 111.9 to 109.4 KB of
   flash; with processes added and a spawn, 256 bytes more than before.
 
+
+### Built (the last two options)
+
+- `OS_HAS_MEMORY_ACCOUNTING` goes: it only chose whether to ask the
+  interpreter for a task's store bytes, which `wm_store_bytes` answers 0
+  for where the interpreter does not count them. `interpreter_bytes` is
+  there whenever the interpreter is built with `WM_STORE_BYTES=1`.
+- `OS_HAS_COMPRESSED_STORE` goes: the compressed store was already added
+  by a call (`os_page_store_compressed`), so a host that does not call it
+  carries none of it; it builds on AVR too.
+- The kernel has no build options for parts left: only numbers (limits,
+  slice fuel, stack size).

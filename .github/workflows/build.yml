@@ -65,7 +65,7 @@ jobs:
             fi
           done <<'EOF'
 
-          -DOS_HAS_MEMORY_ACCOUNTING=1 -DWM_STORE_BYTES=1
+          -DWM_STORE_BYTES=1
           -DWM_FRAME_SIZE=0
           -DWM_PREDECODE=0
           -DWM_HAS_I64=0 -DWM_HAS_REF_TYPES=0 -DWM_HAS_FLOAT=0
