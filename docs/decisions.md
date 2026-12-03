@@ -1991,7 +1991,8 @@ memory of its own cannot read. So a module joins one of two ways.
 
   ```c
   os_dylink_add();
-  os_import_add_module("wasi_snapshot_preview1", wasi_so, wasi_so_size);   /* in flash, or read from a card */
+  static const DylinkProvider providers[] = {{"wasi_snapshot_preview1", "wasi.so"}};
+  os_dylink_set_providers(providers, 1);   /* wasi.so added by bytes, or a file on a card */
   ```
 
 - **As a service: one task for all, by messages.** For what is shared
@@ -2011,7 +2012,8 @@ memory of its own cannot read. So a module joins one of two ways.
 | For | everything hot | WASI, libraries | files, network, shared state |
 
 The first step builds native tables only; libraries next (the dylink
-loader as it is, `os_import_add_module`); services by their messages.
+loader as it is: built, wasm-rtos-dylink decision 5,
+`os_dylink_set_providers`); services by their messages.
 
 ### Why
 
