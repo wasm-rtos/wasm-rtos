@@ -121,7 +121,7 @@ static WmResult os_loader_host_import(
 static OsStatus os_wasm_result_to_status(WmResult result);
 static int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t bytes);
 static OsStatus os_check_module_imports(OsTaskHandle task, const struct OsImportLink* link);
-static const char* os_detect_entry_function(const WmInstance* instance);
+static const char* os_detect_entry_function(WmInstance* instance);
 static OsStatus os_validate_entry_function(OsTaskHandle task);
 static OsStatus os_task_memory(OsTaskHandle task, WmMemory** out_memory);
 static uint32_t os_task_linear_memory_size(OsTaskHandle task);
@@ -547,14 +547,14 @@ void os_task_record_error(OsTaskHandle task)
     if (task->wasm_runtime != NULL)
     {
         /* The functions the trap was in, innermost first, when the interpreter keeps them. */
-        WmFunc* functions[OS_TRACE_FRAMES];
+        WmTraceFrame functions[OS_TRACE_FRAMES];
         uint32_t count = wm_trace(task->wasm_runtime, functions, OS_TRACE_FRAMES);
         const char* separator = " in ";
 
         for (uint32_t index = 0U; index < count && index < OS_TRACE_FRAMES; ++index)
         {
             uint32_t length = 0U;
-            const char* name = wm_func_name(functions[index], &length);
+            const char* name = wm_func_name(functions[index].module, functions[index].index, &length);
             char copy[48];
 
             if (name == NULL || length == 0U)
@@ -1365,7 +1365,7 @@ static OsStatus os_check_module_imports(OsTaskHandle task, const OsImportLink* l
  * Pick the entry point the way a loader picks an executable's: a WASI command
  * (_start) first, then the wasm-rtos task convention, then a bare main.
  */
-static const char* os_detect_entry_function(const WmInstance* instance)
+static const char* os_detect_entry_function(WmInstance* instance)
 {
     static const char* const candidates[] = { "_start", "app_main", "main" };
     uint32_t candidate_index = 0U;

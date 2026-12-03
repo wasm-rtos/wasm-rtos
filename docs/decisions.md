@@ -2144,3 +2144,193 @@ loader as it is: built, wasm-rtos-dylink decision 5,
   carries none of it; it builds on AVR too.
 - The kernel has no build options for parts left: only numbers (limits,
   slice fuel, stack size).
+
+## 21. WASI from a .wasm module, for every program
+
+**Proposed (2026-12-03), measured on a prototype: not built, as it costs more RAM than it saves flash.** The user: «я хочу чтобы wasi мог
+быть и в прошивке и в .wasm»; the calls it uses down as an interface of
+their own, not in the ABI.
+
+### Problem
+
+WASI is native: the calls without files are wasm-rtos-vm's (`wm_wasi.c`,
+3491 bytes on a Cortex-M4 at -O2), the file calls the kernel's (`fs.c`,
+4430), with 362 of glue in `os.c`: about 8.3 KB of flash on every board
+whose host adds `os_wasi`, whether its programs call much of it or not.
+
+Decision 20 lets the same names come from a .wasm module, as a library
+of the program: wasm-rtos-dylink decision 5 (`os_dylink_set_providers`).
+That joins only `dylink.0` programs (built with `-fPIC -Wl,-pie`), and
+on the boards those are few: the C library built so (`libc.so` of
+wasi-sdk) puts 204 KB of data into each program. An ordinary program
+has its addresses fixed by the linker, so a module that lives in its
+memory would overwrite it; a module with a memory of its own cannot read
+the program's `iovec`s.
+
+### Decision
+
+**A module that works in the program's memory and owns none of it.**
+
+- **The module** (`wasi.wasm`) imports the program's memory and has no
+  data segments, no memory of its own and no stack in memory: what it
+  keeps between calls is in its globals; what a call works on are the
+  program's addresses it is given (`fd_write`'s `iovec`s, a path, a
+  `filestat` to fill), read and written directly with loads and stores.
+  It exports the WASI calls, under the names programs import.
+- **Under it, one interface of the kernel's**, its own import module
+  (`wasm-rtos:wasi-host@1.0.0`), not part of the ABI (decision 8: no
+  program is meant to import it, and it can change with the module).
+  Its calls are what only the board can do: the clocks, sleeping and
+  yielding, the console, the arguments, random bytes, exit, and the file
+  system's operations on descriptors the kernel keeps (`OsFsProcess`, as
+  now: saved with the task, released with it). Each takes addresses in
+  the program's memory, the calling instance's memory to a host
+  function: the console and a file read or write go to and from the
+  program's bytes, no copy.
+- **Added by a call**, as everything a program imports (decision 20):
+
+  ```c
+  static OsImportWasm wasi = {"wasi_snapshot_preview1", wasi_wasm, sizeof(wasi_wasm), NULL};
+  /* or {"wasi_snapshot_preview1", NULL, 0, "/lib/wasi.wasm"}: a file on a mounted file system */
+  os_import_add_wasm(&wasi);
+  os_wasi_host_add();      /* the interface under it */
+  ```
+
+  The module is parsed once, the engine's, as a program's module
+  (decision 18), its code a cache with images as any (decision 11). A
+  host that adds neither carries none of it; one that adds `os_wasi`
+  instead has WASI native, as now. Both cannot answer one program: the
+  first table added with the name links (decision 20).
+- **Each task its instance**, in its store, made when its program
+  imports from the module's name: the program is instantiated with those
+  imports left unlinked and its start function waiting, the module's
+  instance is made on the program's memory, its exports are linked to the
+  program's imports (`wm_instance_link_function`), then the program
+  starts. A task whose program imports nothing of it has none.
+- **Swap and deep sleep as a library's**: the module's instance is
+  linked to the program, so it is in the program's snapshot (wasm-rtos-vm
+  decision 23), its globals with it, and a task stopped inside a WASI
+  call goes on there. Back from swap it is made again on the kept memory
+  (`wm_instance_new_with_memory`, wasm-rtos-vm decision 24). The store
+  still has one memory: `os_task_kept_memory` and the release loop do not
+  change.
+- **Checked**: at load, the kernel refuses a module that defines a
+  memory, imports more than one, or has data segments. That it has no
+  stack in memory cannot be seen at load; `wasi.wasm` is built in the CI
+  with a check that it has no `__stack_pointer`.
+- **One source for both**: the WASI logic is written once, on two macros
+  for the program's memory: natively they read and write through the
+  interpreter (`wm_memory_read`, paged memory), in the module they are
+  loads and stores. The native WASI and `wasi.wasm` are two builds of it.
+- **Fuel**: what the module does is the program's, counted by the
+  interpreter as any of its instructions; the native calls cost none.
+
+### Why
+
+- **Every program, any compiler**: an ordinary WASI program, as built by
+  wasi-sdk, runs on it unchanged; nothing is rebuilt for it (the vision:
+  one .wasm everywhere).
+- **Nothing new in the interpreter, no second memory**: the pieces are
+  those libraries use (a module on an imported memory, links made after,
+  rebuilt on a kept memory, snapshots of a group). A module with a memory
+  of its own would need a second memory in every task, at least a page of
+  it, and the kernel's rebuild after swap made for two memories.
+- **No copies**: the module and the kernel's calls work on the program's
+  bytes where they are.
+- **Flash only for what is used**: the logic on a card or in flash as a
+  module, the board's part native.
+
+### Instead
+
+- **A memory of its own and calls that copy** (the first sketch of this
+  decision): `wasi.wasm` built as any C program, and primitives
+  `program_read`/`program_write` like `copy_from_user`. Every task gets a
+  second memory (64 KiB pages unless built with 1-byte pages), the
+  rebuild after swap must handle two, and every `iovec` is copied twice.
+- **The calls under it in the ABI, 1.9**: every program could call them,
+  and they would have to stay as they are forever.
+- **Only as a library of `dylink.0` programs** (built): not ordinary
+  programs, which most are.
+- **As a service, a task for all**: fits shared things (a file system on
+  a card); WASI's state is each program's, and every call would be a
+  message and a switch of task.
+
+### Open
+
+- What `wasi-host` holds exactly: the file calls are mostly WASI's
+  without the `iovec` loops, the layouts and the errors; the list is
+  fixed when step 2 is measured.
+- `wasi_unstable`, the older name: a second `OsImportWasm` of the same
+  module, or a list of names in one.
+- Whether wasm-rtos-dylink's providers take the same module (it has no
+  data and no addresses of its own, so it needs no `dylink.0`).
+
+### Measured
+
+A prototype on a copy (step 2): the kernel's file calls as `wasi-host`
+(open, read, seek, close, stat, readdir), the calls without files (now,
+sleep, yield, write, arg, exit), the loader (`os_import_add_wasm`, the
+checks, an instance per task, linking) and `wasi.wasm` in C, all of
+WASI preview 1 that the native one has.
+
+- **Flash**, a host linked whole (Cortex-M4, -O2, newlib-nano,
+  `--gc-sections`, a file system mounted, one program): 81824 bytes
+  with `os_wasi`, 76808 with `wasi-host` and the loader: **4.9 KB
+  less**. By part: the file calls 10430 to 7426 bytes; `wm_wasi.c`
+  (3864) and its glue in `os.c` (362) to 679; the loader 535.
+- **`wasi.wasm`**: 3286 bytes at -Oz. In the firmware's flash it takes
+  back most of that: **1.6 KB less** in all. Only on a card is the whole
+  4.9 KB saved.
+- **RAM**, the interpreter's allocations (a computer, 64-bit; the
+  boards' from the sizes on a Cortex-M4): the parsed module about 9 KB
+  shared (64-bit); an instance per task **3.1 KB** (64-bit), about
+  **1.8 KB on a board**: a function object for each of its 48 functions
+  (`WmFunc`, 24 bytes on a Cortex-M4) and their tables. The native WASI
+  takes no RAM per task. Decoded for the fast loop, 6.5 KB more,
+  shared.
+- What C puts where: a `static` variable is in linear memory, the
+  program's here, and a local array whose address is taken makes a
+  stack there (`__stack_pointer`, a data segment): the first build had
+  both. A WebAssembly global (`__attribute__((address_space(1)))`)
+  keeps the module's state out of memory, but clang drops its
+  initializer. The checks at load and in the CI are needed.
+
+**What it means**: on the boards RAM is shorter than flash (ESP32 320
+KB of RAM to 4 MB of flash, Black Pill 128 KB to 512 KB). 4.9 KB of
+flash, with the module on a card, costs about 5 KB of RAM shared and
+1.8 KB for each program that uses WASI: 18 programs at once on the
+ESP32, about 37 KB. Not worth it as it is. It would be with
+function objects made only for the functions linked or called (most
+programs call a few WASI functions), a change in the interpreter that
+every module would gain from (libraries too); measured before deciding.
+
+**Function objects made lazily, the ceiling** (the same day): an
+instance's own functions are one block, `own_funcs` (24 bytes each on a
+Cortex-M4), read directly by `call` in both loops (`inst->funcs[i]`).
+Made on first use, `wasi.wasm`'s 1176 bytes a task fall to about 150
+for the five or so functions a program calls: a task about 0.6 KB
+instead of 1.6, the rest the instance and its arrays. The parsed module
+stays: about 9 KB on a computer, its records of each function
+(`WmCode`), types and exports, roughly half that on a board, against no
+RAM for the native WASI. And each call would check for a missing object
+in the hot loop. So laziness does not change the answer: 4.9 KB of
+flash, with the module on a card, still costs about as much RAM shared
+and 0.6 KB a task. Not built; the native WASI stays, and this decision
+is kept as the record of why.
+
+**After wasm-rtos-vm decision 33** (built the same night, not lazily: a
+call within an instance needs no object at all): `wasi.wasm`'s instance
+3360 to 800 bytes on a computer, about 0.4 KB a task on a board. The
+parsed module stays, so the answer stays.
+
+### Steps
+
+| # | What | Where | Status |
+|---|---|---|---|
+| 1 | The paper (this) | docs | proposed |
+| 2 | On a copy: the WASI logic on the two macros, built native and as `wasi.wasm`; flash measured on a Cortex-M4 (native `os_wasi` against `wasi-host` and the module's loader). Go on only if a host saves several KB | worktree | measured: 4.9 KB of flash (1.6 with the module in flash) for about 5 KB of RAM and 1.8 KB a task |
+| 3 | `os_import_add_wasm`, the instance per task, linking, the checks at load | `os.c` | |
+| 4 | `os_wasi_host_add`, the interface | `fs.c`, `os.c` | |
+| 5 | Swap, deep sleep, the pager's snapshot with the module's instance | `os.c`, `snapshot.c`, `system.c` | |
+| 6 | Tests: the suite's WASI programs on the module and native; swapped out inside a WASI call and back; a module with data or its own memory refused | wasm-rtos-tests | |
+| 7 | Boards: ESP32, Black Pill; `wasi.wasm` from flash and from the card | board tests | |
