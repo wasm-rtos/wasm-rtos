@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **On wasm-rtos-vm decision 33** (2026-12-03): a call within an instance
+  needs no object of the function, so a task takes less heap (on the
+  board checks: ESP32 315 bytes a program, Black Pill 278, 12 programs at
+  once where 11 fitted) and calls are faster (fib(24) 7 to 9 percent). A
+  trap's trace names its functions by module and index (`WmTraceFrame`).
+
 - **A loader's libraries get the calls the kernel does not have** (decision
   16, "The importing module", 2026-12-03): `OsLoader.build`'s `host` is an
   `OsLoaderHost`, which gets the module importing, so a library's import

@@ -547,14 +547,14 @@ void os_task_record_error(OsTaskHandle task)
     if (task->wasm_runtime != NULL)
     {
         /* The functions the trap was in, innermost first, when the interpreter keeps them. */
-        WmFunc* functions[OS_TRACE_FRAMES];
+        WmTraceFrame functions[OS_TRACE_FRAMES];
         uint32_t count = wm_trace(task->wasm_runtime, functions, OS_TRACE_FRAMES);
         const char* separator = " in ";
 
         for (uint32_t index = 0U; index < count && index < OS_TRACE_FRAMES; ++index)
         {
             uint32_t length = 0U;
-            const char* name = wm_func_name(functions[index], &length);
+            const char* name = wm_func_name(functions[index].module, functions[index].index, &length);
             char copy[48];
 
             if (name == NULL || length == 0U)
