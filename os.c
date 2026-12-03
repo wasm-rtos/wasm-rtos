@@ -748,6 +748,10 @@ static WmResult os_resolve_import(
         return "unlinkable: programs import only functions";
     }
     result = os_resolve_host_import(link->program, module, module_length, name, name_length, &out->as.func);
+    if (g_os.profile != NULL && out->as.func != NULL)
+    {
+        g_os.profile->imported(module, module_length, name, name_length, out->as.func);
+    }
     if (result == NULL && out->as.func == NULL && link->missing++ == 0U)
     {
         link->module = module;

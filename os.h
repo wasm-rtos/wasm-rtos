@@ -401,6 +401,62 @@ OsStatus os_task_delete(OsTaskHandle task);
  * spawn, wait and kill -WR_EUNSUPPORTED, and a build carries none of them.
  */
 void os_processes_add(void);
+
+/*
+ * Profiling (decision 22): where the time goes, by a call, as a profiler
+ * that samples does it. Every host function a program imports counts its
+ * calls and the time in it (wasm-rtos-vm decision 34); each slice is timed,
+ * and where it stopped is a sample of the function the program was in.
+ * now is the board's clock in its own units (processor cycles), per_us of
+ * them in a microsecond; the tables are the host's, NULL for none. Add it
+ * before the programs it is to see are created (their imports are counted
+ * when they are linked); a build whose host never calls it carries none of
+ * it.
+ */
+typedef struct OsProfileCall
+{
+    const WmFunc* func;
+    char name[40];
+    /* At the last report. */
+    uint32_t calls;
+    uint64_t time;
+} OsProfileCall;
+
+/* A program's function the samples found it in: named when first found, so the name outlives the program. */
+typedef struct OsProfileSample
+{
+    const WmModule* module;
+    uint32_t index;
+    uint32_t count;
+    char name[40];
+} OsProfileSample;
+
+typedef struct OsProfile
+{
+    uint32_t (*now)(void);
+    uint32_t per_us;
+    OsProfileCall* calls;
+    uint32_t call_capacity;
+    OsProfileSample* samples;
+    uint32_t sample_capacity;
+    /* The kernel's, from here. */
+    uint32_t call_count;
+    uint32_t sample_count;
+    /* Samples no row was left for. */
+    uint32_t lost;
+    /* Time in programs' slices, and when the period began. */
+    uint64_t run;
+    uint32_t start;
+} OsProfile;
+
+OsStatus os_profile_add(OsProfile* profile);
+/*
+ * The period since the last report (or the start), one line at a time:
+ * time in programs' slices against the period's, the host functions by
+ * time (calls, total, each), the programs' functions by samples. The counts
+ * begin again after it.
+ */
+void os_profile_report(void (*line)(void* context, const char* text), void* context);
 /*
  * Start a WebAssembly program as a new process, like an executable loader.
  * The module bytes and argv are copied, so the caller may release them
