@@ -1438,6 +1438,23 @@ of the program's runtime paths, its libraries' directory). The path is the
 process's (`image_path`), now set before the task is built, so a swap-in
 and a restored system build with the same path.
 
+### The importing module (2026-12-03)
+
+The kernel gave a loader its functions by a resolver that did not know
+whose import it was: a call the kernel does not have (a WASI call it does
+not answer, a kernel call of a newer minor version) is made with the type
+of the import asking for it, which the kernel reads from that module, and
+for a loader's modules it had none. A library's such import stayed
+missing, and a library that has one did not link: the WASI SDK's
+`libc.so` imports every WASI call. Found running a program built with
+`-fPIC -Wl,-pie` and that `libc.so` (wasm-rtos-dylink decision 6).
+
+`build`'s `host` is an `OsLoaderHost`: it gets the module importing, and a
+call the kernel does not have takes that module's import's type
+(`ENOSYS` for WASI, `-WR_EUNSUPPORTED` for the kernel's calls), for a
+library as for a program. Functions only, as before: a loader's other
+imports are its own.
+
 ## 17. A loader's task swaps out as any
 
 **Decided and built (2026-11-27).** The user: «да делай своп». Decision 16 left

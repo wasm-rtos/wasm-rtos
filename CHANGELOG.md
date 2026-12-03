@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A loader's libraries get the calls the kernel does not have** (decision
+  16, "The importing module", 2026-12-03): `OsLoader.build`'s `host` is an
+  `OsLoaderHost`, which gets the module importing, so a library's import
+  of a WASI call the kernel does not answer links to `ENOSYS`, and one of
+  a newer kernel minor to `-WR_EUNSUPPORTED`, as a program's does. A
+  position-independent program with the WASI SDK's `libc.so` links.
 - **A loader is told the program's path** (decision 16, 2026-12-02):
   `OsLoader.build` gets the path the program was started by, NULL for one
   given as bytes, so wasm-rtos-dylink finds libraries where the program's

@@ -111,12 +111,12 @@ static WmResult os_resolve_host_import(
 );
 static WmResult os_loader_host_import(
     void* context,
+    const WmModule* importing,
     const char* module,
     uint32_t module_length,
     const char* name,
     uint32_t name_length,
-    uint8_t kind,
-    WmExtern* out
+    WmFunc** out
 );
 static OsStatus os_wasm_result_to_status(WmResult result);
 static int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t bytes);
@@ -249,21 +249,22 @@ OsStatus os_loader_add(const OsLoader* loader)
     return OS_STATUS_OK;
 }
 
-/* The kernel's functions, for a loader's modules: other kinds of imports are the loader's. */
+/*
+ * The kernel's functions, for a loader's modules: other kinds of imports are the loader's. A call the kernel
+ * does not have takes the type of the importing module's import, a library's as a program's.
+ */
 static WmResult os_loader_host_import(
     void* context,
+    const WmModule* importing,
     const char* module,
     uint32_t module_length,
     const char* name,
     uint32_t name_length,
-    uint8_t kind,
-    WmExtern* out
+    WmFunc** out
 )
 {
     (void)context;
-    out->kind = kind;
-    out->as.func = NULL;
-    return os_resolve_host_import(NULL, module, module_length, name, name_length, &out->as.func);
+    return os_resolve_host_import(importing, module, module_length, name, name_length, out);
 }
 
 static uint8_t os_read_leb_u32(const uint8_t** cursor, const uint8_t* end, uint32_t* out_value)
