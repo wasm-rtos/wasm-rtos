@@ -100,6 +100,7 @@ OsImport
 OsImportFind
 OsImports
 OsLoader
+OsLoaderHost
 OsModuleFind
 OsMutex
 OsMutexHandle

@@ -347,8 +347,11 @@ WmResult os_host_wait_end(void);
  *
  *   build  the program's instances, running none of their code: NULL, or
  *          os_not_mine for a module that is not this loader's (the next is
- *          asked), or an error. host resolves the kernel's functions
- *          (host_context is its context). Everything is made in store,
+ *          asked), or an error. host gives the kernel's function a module
+ *          imports (host_context is its context), module the one
+ *          importing it: a call the kernel does not have takes that
+ *          import's type (WASI's ENOSYS, a newer minor's
+ *          -WR_EUNSUPPORTED). Everything is made in store,
  *          the task's (decision 18): instances, memory, table, globals.
  *          memory is NULL, or, back from swap, the program's memory the
  *          store kept with its bytes: build on it
@@ -373,10 +376,14 @@ WmResult os_host_wait_end(void);
  */
 extern const char os_not_mine[];
 
+/* The kernel's function module imports, or *out NULL when the kernel has none. */
+typedef WmResult (*OsLoaderHost)(void* context, const WmModule* module, const char* import_module,
+                                 uint32_t module_length, const char* name, uint32_t name_length, WmFunc** out);
+
 typedef struct OsLoader
 {
     WmResult (*build)(void* context, WmStore* store, WmModule* program, const char* path, WmMemory* memory,
-                      WmResolver host, void* host_context, void** out_process, WmInstance** out_instance);
+                      OsLoaderHost host, void* host_context, void** out_process, WmInstance** out_instance);
     WmResult (*start)(void* process, WmRuntime* runtime);
     void (*free)(void* process);
     void* context;
