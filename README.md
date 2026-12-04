@@ -81,7 +81,7 @@ interpreter:
 
 ```sh
 git clone --recurse-submodules https://github.com/wasm-rtos/wasm-rtos
-cc -std=c11 -I. -Ivm/source your_main.c *.c hw/*.c vm/source/*.c -lm
+cc -std=c11 -I. -Ivm/include your_main.c *.c hw/*.c vm/source/*.c -lm
 ```
 
 In a clone made without `--recurse-submodules`, run `git submodule update
