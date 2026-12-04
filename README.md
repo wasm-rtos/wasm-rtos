@@ -738,6 +738,12 @@ key presses, serial bytes) is lost, except what woke the board.
 #define WR_EBUS         24  /* the bus failed: lost arbitration, stuck lines */
 ```
 
+## Inside
+
+How the kernel's files divide the work, one topic each, and how a
+program's start and its calls go through them:
+[docs/architecture.md](docs/architecture.md).
+
 ## Examples
 
 [wasm-rtos-examples](https://github.com/wasm-rtos/wasm-rtos-examples) has

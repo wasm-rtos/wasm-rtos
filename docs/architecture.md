@@ -1,0 +1,94 @@
+# The kernel's map
+
+Where each thing lives, and how a program's start and one of its calls go
+through the files. Each file is one topic; its first lines say which. The
+reasons behind the parts are in [decisions.md](decisions.md), the calls
+programs make in [abi.md](abi.md), what a board fills in in
+[porting.md](porting.md).
+
+## Layers
+
+```
+program (.wasm)                     imports wasm-rtos:kernel/... and WASI
+  │
+  ├─ vm/      the interpreter       runs it, counts its fuel, pages its memory
+  │                                 (vm/docs/internals.md)
+  ├─ kernel   this directory        tasks, waiting, imports, files, paging policy
+  ├─ hw/      the devices           pins, buses, displays, input... (hw/hw.h)
+  └─ port     the board's           fills the ports hw/ and the kernel ask for
+```
+
+The kernel and the devices meet in two headers: `hw/hw_host.h` is what the
+devices need from an operating system (the kernel implements it in
+`hw_host.c` and `os_internal.h`); `hw/hw_driver.h` is how a device's calls
+reach programs through handles (`abi.c`).
+
+## Headers
+
+| Header | For |
+|---|---|
+| `os.h` | the host: everything it can add and call |
+| `fs.h` | the host: mounting file systems |
+| `include/wasm-rtos.h` | programs: the kernel's calls (the ABI) |
+| `os_internal.h` | the kernel's files and the ABI layer, and the devices' names for kernel calls |
+| `os_kernel.h` | the kernel's own files: their structures, then what each file offers the others, grouped by file |
+| `wasi.h` | WASI's numbers the file calls use |
+
+## Files
+
+| File | Topic |
+|---|---|
+| `os.c` | start and shutdown; the imports programs link to: host functions, the host's tables and loaders, WASI on kernel time, resolving imports |
+| `load.c` | a task's program: its metadata, its module loaded and instantiated, its entry function checked and called, all of it let go |
+| `memory.c` | a task's memory: its limit and use, reading and writing it, the program memory a call works on (`os_guest_*`) |
+| `error.c` | the last error, a task's error, the interpreter's results as statuses |
+| `object.c` | named objects: found by name, held and let go |
+| `task.c` | tasks (create, delay, suspend, priorities, what is known of them) and processes |
+| `sched.c` | the clock, waits and the scheduler that runs task slices |
+| `sync.c` | queues, mutexes, semaphores, event groups, notifications, timers |
+| `abi.c` | the calls programs import: handles, and each call's checks |
+| `program.c` | programs processes share, loaded once |
+| `fs.c` | the virtual file system: mounts, open files, the WASI file calls |
+| `page.c` | paging: which frame leaves RAM, page stores, the promise of a slot |
+| `compress.c` | a page store in RAM, compressed |
+| `code.c` | code stores: decoded code kept where the processor reads it |
+| `snapshot.c` | a task's snapshot, and swapping it out |
+| `system.c` | the whole system saved and restored (deep sleep) |
+| `profile.c` | the profile of what runs |
+| `hw_host.c` | the two kernel calls the devices know by other names |
+
+## A program starts
+
+1. `os_task_create` (`task.c`) makes the task; `os_read_app_metadata`
+   (`load.c`) reads what the program asks for (stack, ABI version).
+2. `os_task_create_wasm` → `os_task_build` (`load.c`): the module is loaded
+   (`program.c` shares it between processes), checked against the imports
+   it may have, and instantiated with `os_resolve_import` (`os.c`) linking
+   each import to a host function, a host table, WASI or a loader's library.
+3. Its entry function is found and checked; the task is ready.
+4. `os_schedule` (`sched.c`) gives it slices of fuel; the first calls the
+   entry function (`os_call_entry_function`, `load.c`), the next ones
+   resume it (`wm_resume`).
+
+## A program's call
+
+`gpio.set` from a program, for example:
+
+1. The interpreter (`vm/`) reaches the import and calls its host function.
+2. The device's call (`hw/gpio.c`, `hw_gpio_call_set`) finds the handle
+   (`hw_driver_handle_get`, `abi.c`): the calling task's table.
+3. The device checks the pin and calls the board's port (`HwGpioPort`).
+4. The result goes back to the program; a call that waits (a queue, a
+   timeout, a transfer in the background) parks the task in `sched.c`
+   until it is woken.
+
+## Where to look
+
+| For | Look in |
+|---|---|
+| a new call programs make | `include/wasm-rtos.h`, `wit/`, `docs/abi.md`, then `abi.c` or the device's file in `hw/` |
+| something the host adds by a call | `os.h`, then the file of its topic above |
+| why a task waits or does not run | `sched.c` |
+| a program that does not start | `load.c`, then `error.c` for what was recorded |
+| memory, limits, swap | `memory.c`, `page.c`, `snapshot.c` |
+| a device | `hw/`, its own file (`gpio.c`, `bus.c`, `uart.c`...) |

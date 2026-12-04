@@ -1,5 +1,3 @@
-#include "os_kernel.h"
-
 /*
  * The whole system saved to a stream and restored into a kernel started
  * afresh, as around a deep sleep that loses RAM (docs/decisions.md, 6).
@@ -17,6 +15,7 @@
  * not agree with itself restores nothing; a task whose module, files or
  * memory cannot be had ends as a task that traps, and the others go on.
  */
+#include "os_kernel.h"
 
 #define OS_SYSTEM_MAGIC 0x31535257U /* "WRS1" */
 /* 3: a task's open files are always written, none without a file system (decision 20). */

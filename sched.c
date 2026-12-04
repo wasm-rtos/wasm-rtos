@@ -1,6 +1,5 @@
-#include "os_kernel.h"
-
 /* The clock, waits and the scheduler that runs task slices. */
+#include "os_kernel.h"
 
 static OsTaskHandle os_select_next_ready_task(void);
 static void os_update_time_events(void);
@@ -1095,4 +1094,53 @@ OsStatus os_host_wait_begin(uint32_t* result_slot)
 WmResult os_host_wait_end(void)
 {
     return os_import_wait_end(0U);
+}
+
+uint8_t os_time_reached(uint32_t now, uint32_t target)
+{
+    return ((int32_t)(now - target) >= 0) ? 1U : 0U;
+}
+
+/* ---------------------------------------------------------------------------
+ * Support for the guest ABI layer (abi.c): guest calls, object names and
+ * references, counting timers and waiting for any of several objects.
+ * ------------------------------------------------------------------------ */
+
+/*
+ * An import that may block names its result slot first. Some waits clear the
+ * previous wait state when they start, so the slot is attached again once
+ * the import knows whether the task blocks.
+ */
+OsStatus os_import_wait_begin(uint32_t* raw_return)
+{
+    OsStatus status = os_prepare_wait_return(g_os.current_task, raw_return);
+
+    g_os.import_return_slot = status == OS_STATUS_OK ? raw_return : NULL;
+    return status;
+}
+
+WmResult os_import_wait_end(uint8_t abi)
+{
+    OsTaskHandle task = g_os.current_task;
+    uint32_t* slot = g_os.import_return_slot;
+
+    g_os.import_return_slot = NULL;
+    if (task != NULL && task->state == OS_TASK_WAITING && task->wait_type != OS_TASK_WAIT_NONE && slot != NULL &&
+        os_prepare_wait_return(task, slot) == OS_STATUS_OK)
+    {
+        if (abi)
+        {
+            /* The wakeup writes the value or a negative ABI error. */
+            task->wait_return_kind = OS_WAIT_RETURN_ABI;
+        }
+        /* Fuel is 0: the program stops when the import returns. */
+        return NULL;
+    }
+    os_clear_wait_return(task);
+    return NULL;
+}
+
+uint64_t os_time_ms64(void)
+{
+    return g_os.tick_ms_extended;
 }
