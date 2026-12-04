@@ -12,8 +12,8 @@
  * restored). Not for drivers or the ABI layer: they use os_internal.h.
  */
 
-#include "os.h"
-#include "fs.h"
+#include "../include/wasm-rtos/os.h"
+#include "../include/wasm-rtos/fs.h"
 #include "os_internal.h"
 
 #include <stddef.h>

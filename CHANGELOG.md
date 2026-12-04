@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Three folders, by who includes what**, as in the interpreter and the
+  devices: `include/wasm-rtos/` is what firmware includes
+  (`#include "wasm-rtos/os.h"`, `wasm-rtos/fs.h`); `source/` is the
+  kernel, built and never included, with its own `os_kernel.h`,
+  `os_internal.h` and `wasi.h`; `program/wasm-rtos.h` (was `include/`) is
+  what programs include. A build takes `source/*.c hw/source/*.c
+  vm/source/*.c` with `-Iinclude -Ihw/include -Ivm/include`. The
+  directory `wasm-rtos/` in the include name keeps `fs.h` and `os.h` apart
+  from a platform's own (Arduino's `FS.h` on a case-blind file system).
+  Nothing else changed: names, the ABI, the object code.
+
 - **The interpreter's headers from its `include/`** (wasm-rtos-vm's
   include/ folder): the kernel includes `vm/include/wm.h`, `wm_heap.h` and
   `wm_wasi.h`; a build adds `-Ivm/include` where it added `-Ivm/source`.

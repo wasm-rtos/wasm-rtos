@@ -1,5 +1,5 @@
 /*
- * The devices' side of the operating system (hw/hw_host.h). Most of it is
+ * The devices' side of the operating system (hw/include/hw_host.h). Most of it is
  * the kernel's own functions, compiled under the devices' names
  * (os_internal.h); these two are public kernel calls under other names.
  */

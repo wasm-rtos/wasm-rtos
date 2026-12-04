@@ -30,7 +30,7 @@ platform code. Give it a millisecond clock through a clock port, or drive time
 yourself with `os_tick()` / `os_update_time_ms()`:
 
 ```c
-#include "os.h"
+#include "wasm-rtos/os.h"
 
 static uint32_t board_now_ms(void* context)
 {

@@ -76,12 +76,15 @@ runs on an ESP32, an STM32 and in the browser simulator at
 
 ## Building
 
-Compile the kernel sources together with the device library and the
-interpreter:
+Each part has the same three folders: `include/` is what firmware
+includes (here `wasm-rtos/os.h` and `wasm-rtos/fs.h`), `source/` is built
+and never included, `program/` is what programs include. Compile the
+kernel's sources together with the device library and the interpreter:
 
 ```sh
 git clone --recurse-submodules https://github.com/wasm-rtos/wasm-rtos
-cc -std=c11 -I. -Ivm/include your_main.c *.c hw/*.c vm/source/*.c -lm
+cc -std=c11 -Iinclude -Ihw/include -Ivm/include your_main.c \
+    source/*.c hw/source/*.c vm/source/*.c -lm
 ```
 
 In a clone made without `--recurse-submodules`, run `git submodule update
@@ -124,7 +127,8 @@ its README and `hw/docs/porting.md`.
 
 ## API
 
-What firmware calls to run programs on the kernel (`os.h`, `fs.h`): its
+What firmware calls to run programs on the kernel (`#include "wasm-rtos/os.h"`,
+`wasm-rtos/fs.h`): its
 types, constants, structures and calls. `os.h` describes each call in
 detail, and also holds what only the kernel's own parts use.
 
@@ -532,7 +536,7 @@ const char* os_task_get_error(OsTaskHandle task);
 ## Program interface
 
 What a program calls of the operating system, for C and C++ in
-[`include/wasm-rtos.h`](include/wasm-rtos.h); its devices (pins, displays,
+[`program/wasm-rtos.h`](program/wasm-rtos.h); its devices (pins, displays,
 buses and the rest) are the device library's, in
 [wasm-rtos-hw](https://github.com/wasm-rtos/wasm-rtos-hw#program-interface).
 ABI 1.x is frozen at 1.8: a program built for any 1.x runs on every 1.x
@@ -547,7 +551,7 @@ Any compiler that makes WebAssembly works. With clang and a WASI C library
 ([wasi-sdk](https://github.com/WebAssembly/wasi-sdk)):
 
 ```sh
-clang --target=wasm32-wasip1 -O2 -I wasm-rtos/include blink.c -o blink.wasm
+clang --target=wasm32-wasip1 -O2 -I wasm-rtos/program blink.c -o blink.wasm
 ```
 
 `main` is the program; its return value is the exit code. A program built

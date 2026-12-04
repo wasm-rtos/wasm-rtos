@@ -4,8 +4,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "vm/include/wm.h"
-#include "hw/hw_host.h"
+#include "wm.h"
+#include "hw_host.h"
 
 /*
  * What a host uses it adds by a call, and a build carries only that: WASI
@@ -45,7 +45,7 @@ typedef struct OsTimer* OsTimerHandle;
  * returns, as it would had the program touched the frame itself.
  */
 typedef WmHostFunction OsHostImportFunction;
-/* As the devices declare them (hw/hw_host.h), with the names of the kernel. */
+/* As the devices declare them (hw/include/hw_host.h), with the names of the kernel. */
 #define OS_HOST_FUNCTION(NAME) \
     WmResult NAME(WmRuntime* runtime, void* os_host_user, uint32_t* os_host_slot, WmMemory* os_host_memory)
 #define OS_HOST_RETURNS(TYPE) TYPE* const raw_return = (TYPE*)(void*)os_host_slot

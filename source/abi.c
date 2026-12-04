@@ -9,7 +9,7 @@
  */
 
 #include "os_kernel.h"
-#include "fs.h"
+#include "../include/wasm-rtos/fs.h"
 
 #include "wasi.h"
 

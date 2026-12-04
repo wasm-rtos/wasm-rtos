@@ -2,7 +2,7 @@
  * The virtual file system (fs.h): mounts and the paths that reach them,
  * each process's open files, and the WASI file calls programs make on them.
  */
-#include "fs.h"
+#include "../include/wasm-rtos/fs.h"
 
 #include "os_kernel.h"
 #include "wasi.h"
