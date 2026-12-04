@@ -1,6 +1,5 @@
-#include "os_kernel.h"
-
 /* Tasks: create, delay, suspend, priorities and what is known about them; processes. */
+#include "os_kernel.h"
 
 static OsTaskHandle os_task_allocate(void);
 static void os_task_list_insert(OsTaskHandle task);
@@ -1501,4 +1500,14 @@ uint32_t os_current_parent_id(void)
 {
     return g_os.current_task != NULL && g_os.current_task->process != NULL ? g_os.current_task->process->parent_id
                                                                           : 0U;
+}
+
+void** os_task_abi_state(OsTaskHandle task)
+{
+    return task != NULL ? &task->abi_state : NULL;
+}
+
+uint32_t os_guest_last_wait_value(void)
+{
+    return g_os.current_task != NULL ? g_os.current_task->last_wait_value : 0U;
 }

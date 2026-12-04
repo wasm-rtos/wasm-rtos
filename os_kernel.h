@@ -2,9 +2,12 @@
 #define WASM_RTOS_OS_KERNEL_H
 
 /*
- * What the kernel's own files share: os.c (start, programs, guest calls),
- * task.c (tasks and processes), sync.c (queues, mutexes, semaphores, event
- * groups, notifications, timers), sched.c (clock, waits, scheduler),
+ * What the kernel's own files share; each file is one topic (the
+ * declarations at the end are grouped by them, docs/architecture.md maps
+ * them all): os.c (start and imports), load.c (a task's program),
+ * memory.c (a task's memory), error.c (errors), object.c (named objects),
+ * task.c (tasks and processes), sched.c (clock, waits, scheduler), sync.c
+ * (queues, mutexes, semaphores, event groups, notifications, timers),
  * snapshot.c (snapshots and swap) and system.c (the whole system saved and
  * restored). Not for drivers or the ABI layer: they use os_internal.h.
  */
@@ -554,27 +557,16 @@ typedef struct OsObjectFields
         return 0U;                                                                  \
     } while (0)
 
+/* ---- os.c: the kernel's start and the imports programs link to ------------------------------------------- */
 extern const char os_exit_trap[];
 extern OsState g_os;
+WmResult os_resolve_import(void* context, const char* module, uint32_t module_length, const char* name,
+                           uint32_t name_length, uint8_t kind, WmExtern* out);
+WmResult os_loader_host_import(void* context, const WmModule* importing, const char* module, uint32_t module_length,
+                               const char* name, uint32_t name_length, WmFunc** out);
 
+/* ---- load.c: a task's program ---------------------------------------------------------------------------- */
 OsStatus os_read_app_metadata(const uint8_t* bytes, uint32_t size, OsAppMetadata* out_metadata);
-uint32_t os_task_stack_bytes(OsTaskHandle task);
-uint32_t os_task_stack_peak(OsTaskHandle task);
-void os_swap_discard(OsTaskHandle task);
-void os_task_record_error(OsTaskHandle task);
-void os_queue_free_all(void);
-void os_mutex_free_all(void);
-void os_semaphore_free_all(void);
-int os_event_group_is_in_list(OsEventGroupHandle event_group);
-void os_event_group_free_all(void);
-void os_timer_free_all(void);
-void os_timer_delete_for_task(OsTaskHandle task);
-void os_task_free(OsTaskHandle task);
-int os_task_is_in_list(OsTaskHandle task);
-uint8_t os_task_is_dead(OsTaskHandle task);
-uint8_t os_task_snapshot_is_busy(OsTaskHandle task);
-void os_recalculate_task_counters(void);
-void os_task_free_return_values(OsTaskHandle task);
 OsStatus os_task_create_wasm(
     OsTaskHandle task,
     uint8_t* wasm_bytes,
@@ -584,18 +576,47 @@ OsStatus os_task_create_wasm(
 );
 OsStatus os_capture_entry_return_value(OsTaskHandle task);
 OsStatus os_call_entry_function(OsTaskHandle task, WmResult* out_result);
+/*
+ * What the task made in the interpreter goes; keep_memory 1 leaves its memory in the task's store (swapped
+ * out, or a swap-in that failed).
+ */
+void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory);
+
+/* ---- memory.c: a task's memory --------------------------------------------------------------------------- */
 OsStatus os_task_get_memory_address(
     OsTaskHandle task,
     const void* memory,
     uint32_t byte_count,
     uint32_t* out_wasm_address
 );
-/*
- * What the task made in the interpreter goes; keep_memory 1 leaves its memory in the task's store (swapped
- * out, or a swap-in that failed).
- */
-void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory);
+int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t bytes);
+
+/* ---- error.c: errors ------------------------------------------------------------------------------------- */
+void os_task_record_error(OsTaskHandle task);
 OsStatus os_wasm_snapshot_result_to_status(WmResult result);
+void os_clear_last_error(void);
+void os_set_last_error(OsTaskHandle task, const char* phase, WmResult result, OsStatus status);
+OsStatus os_wasm_result_to_status(WmResult result);
+
+/* ---- object.c: named objects ----------------------------------------------------------------------------- */
+uint8_t os_object_fields(OsObjectType type, uint32_t id, OsObjectFields* out);
+uint8_t os_object_name_matches(const char* object_name, const char* name, uint32_t name_length);
+
+/* ---- task.c: tasks and processes ------------------------------------------------------------------------- */
+uint32_t os_task_stack_bytes(OsTaskHandle task);
+uint32_t os_task_stack_peak(OsTaskHandle task);
+void os_task_free(OsTaskHandle task);
+int os_task_is_in_list(OsTaskHandle task);
+uint8_t os_task_is_dead(OsTaskHandle task);
+uint8_t os_task_snapshot_is_busy(OsTaskHandle task);
+void os_recalculate_task_counters(void);
+void os_task_free_return_values(OsTaskHandle task);
+void os_set_task_dead(OsTaskHandle task);
+void os_record_task_exit(OsTaskHandle task, OsTaskExitReason reason, uint32_t code);
+void os_request_task_stop(OsTaskHandle task);
+void os_destroy_task(OsTaskHandle task);
+
+/* ---- sched.c: the clock, waits and the scheduler --------------------------------------------------------- */
 void os_preempt_for_higher_priority_ready_task(void);
 OsStatus os_begin_task_wait(
     OsTaskHandle task,
@@ -612,25 +633,29 @@ void os_clear_task_wait(OsTaskHandle task);
 void os_clear_queue_wait(OsTaskHandle task);
 OsStatus os_prepare_wait_return(OsTaskHandle task, uint32_t* raw_return);
 void os_clear_wait_return(OsTaskHandle task);
-void os_recompute_task_priorities(void);
-void os_release_task_mutexes(OsTaskHandle task);
-void os_process_timers(void);
 OsStatus os_sync_clock_before_deadline(void);
 void os_clock_rearm(void);
 void os_set_task_ready(OsTaskHandle task);
 void os_set_task_waiting(OsTaskHandle task, uint32_t wake_tick_ms);
 void os_set_task_suspended(OsTaskHandle task);
-void os_set_task_dead(OsTaskHandle task);
-void os_record_task_exit(OsTaskHandle task, OsTaskExitReason reason, uint32_t code);
-void os_request_task_stop(OsTaskHandle task);
-void os_destroy_task(OsTaskHandle task);
 uint8_t os_time_reached(uint32_t now, uint32_t target);
-void os_clear_last_error(void);
-void os_set_last_error(OsTaskHandle task, const char* phase, WmResult result, OsStatus status);
 OsStatus os_import_wait_begin(uint32_t* raw_return);
 WmResult os_import_wait_end(uint8_t abi);
-uint8_t os_object_fields(OsObjectType type, uint32_t id, OsObjectFields* out);
-uint8_t os_object_name_matches(const char* object_name, const char* name, uint32_t name_length);
 void os_wake_any_waiters(void);
+
+/* ---- sync.c: queues, mutexes, semaphores, event groups, timers ------------------------------------------- */
+void os_queue_free_all(void);
+void os_mutex_free_all(void);
+void os_semaphore_free_all(void);
+int os_event_group_is_in_list(OsEventGroupHandle event_group);
+void os_event_group_free_all(void);
+void os_timer_free_all(void);
+void os_timer_delete_for_task(OsTaskHandle task);
+void os_recompute_task_priorities(void);
+void os_release_task_mutexes(OsTaskHandle task);
+void os_process_timers(void);
+
+/* ---- snapshot.c: snapshots and swapping a task out ------------------------------------------------------- */
+void os_swap_discard(OsTaskHandle task);
 
 #endif

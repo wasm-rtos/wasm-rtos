@@ -1,6 +1,5 @@
-#include "os_kernel.h"
-
 /* Task snapshots and swapping a task out of RAM. */
+#include "os_kernel.h"
 
 static const char os_snapshot_stream_failed[] = "snapshot stream failed";
 

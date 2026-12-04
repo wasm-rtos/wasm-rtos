@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **One topic a file** (no change in behavior): `os.c` held the kernel's
+  start and imports, a task's program, its memory, errors and named
+  objects; they are now `os.c`, `load.c`, `memory.c`, `error.c` and
+  `object.c`, the time and wait helpers in `sched.c`. `os_kernel.h` lists
+  what each file offers the others under its name, every file opens with
+  its topic, and `docs/architecture.md` maps them and how a program's start
+  and calls go through them. The kernel's code is no larger (Xtensa -O2
+  353 bytes smaller, Cortex-M4 -Os 12).
+
 - **A call with a handle is cheaper**: the calling task's handles are read
   from the kernel's state, not through two calls into other files, on
   every call that takes a handle (pins, buses, queues, mutexes and the

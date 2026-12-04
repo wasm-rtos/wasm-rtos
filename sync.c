@@ -1,6 +1,5 @@
-#include "os_kernel.h"
-
 /* Queues, mutexes, semaphores, event groups, task notifications and software timers. */
+#include "os_kernel.h"
 
 static OsQueueHandle os_queue_allocate(void);
 static void os_queue_free(OsQueueHandle queue);

@@ -2,8 +2,9 @@
 #define WASM_RTOS_OS_INTERNAL_H
 
 /*
- * Kernel internals shared by os.c and the guest ABI layer (abi.c). Not part
- * of the public API: embedders use os.h, programs use the ABI.
+ * Kernel internals shared by the kernel's files and the guest ABI layer
+ * (abi.c). Not part of the public API: embedders use os.h, programs use the
+ * ABI.
  */
 
 #include "os.h"
@@ -290,9 +291,9 @@ uint8_t os_wait_target_ready(const OsWaitTarget* target);
 /* Wake tasks in wait.any whose targets became ready outside the kernel's objects. */
 void os_wait_any_recheck(void);
 
-/* The current task waits for its background transfer (os.c). */
+/* The current task waits for its background transfer (sched.c). */
 OsStatus os_transfer_wait_begin(void);
-/* The transfer of task_id ended with status and value; wakes it (os.c). */
+/* The transfer of task_id ended with status and value; wakes it (sched.c). */
 void os_transfer_wait_end(uint32_t task_id, OsStatus status, uint32_t value);
 /* End every background transfer of task_id now, through the ports' finish. */
 void os_transfer_finish_task(uint32_t task_id);
