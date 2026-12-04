@@ -64,7 +64,7 @@ typedef struct OsAbiState
 
 static OsAbiState* os_abi_state(uint8_t create)
 {
-    void** slot = os_task_abi_state(os_task_get_current());
+    void** slot = g_os.current_task != NULL ? &g_os.current_task->abi_state : NULL;
 
     if (slot == NULL)
     {
