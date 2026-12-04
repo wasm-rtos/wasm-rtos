@@ -7,11 +7,11 @@
  * ABI.
  */
 
-#include "os.h"
-#include "hw/hw_driver.h"
+#include "../include/wasm-rtos/os.h"
+#include "hw_driver.h"
 
 /*
- * The kernel's functions the devices call (hw/hw_host.h) are compiled under
+ * The kernel's functions the devices call (hw/include/hw_host.h) are compiled under
  * the devices' names: the same function, no second copy, no call between.
  */
 #define os_guest_begin hw_host_guest_begin

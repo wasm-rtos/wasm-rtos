@@ -19,7 +19,7 @@
 #include <stdint.h>
 
 /* The devices, the errors, handle-close and wait-any: the device library's part of the ABI. */
-#include "../hw/include/wasm-rtos-hw.h"
+#include "../hw/program/wasm-rtos-hw.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -5,8 +5,8 @@
  * wm_wasi.h, on kernel time), and resolving a program's imports by them.
  */
 #include "os_kernel.h"
-#include "vm/include/wm_heap.h"
-#include "vm/include/wm_wasi.h"
+#include "wm_heap.h"
+#include "wm_wasi.h"
 #include "wasi.h"
 
 static WmResult os_resolve_host_import(

@@ -1,6 +1,6 @@
 # The public API at 1.0, by header (tools/check-api.py). Names are only added.
 
-# os.h
+# include/wasm-rtos/os.h
 OS_ABI_VERSION_MAJOR
 OS_ABI_VERSION_MINOR
 OS_APP_KEY_ABI_VERSION

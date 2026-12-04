@@ -13,28 +13,34 @@ program (.wasm)                     imports wasm-rtos:kernel/... and WASI
   │
   ├─ vm/      the interpreter       runs it, counts its fuel, pages its memory
   │                                 (vm/docs/internals.md)
-  ├─ kernel   this directory        tasks, waiting, imports, files, paging policy
-  ├─ hw/      the devices           pins, buses, displays, input... (hw/hw.h)
+  ├─ kernel   source/               tasks, waiting, imports, files, paging policy
+  ├─ hw/      the devices           pins, buses, displays, input... (hw/include/hw.h)
   └─ port     the board's           fills the ports hw/ and the kernel ask for
 ```
 
-The kernel and the devices meet in two headers: `hw/hw_host.h` is what the
-devices need from an operating system (the kernel implements it in
-`hw_host.c` and `os_internal.h`); `hw/hw_driver.h` is how a device's calls
-reach programs through handles (`abi.c`).
+The kernel and the devices meet in two headers: `hw/include/hw_host.h` is
+what the devices need from an operating system (the kernel implements it
+in `hw_host.c` and `os_internal.h`); `hw/include/hw_driver.h` is how a
+device's calls reach programs through handles (`abi.c`).
 
 ## Headers
 
+Three folders, by who includes what: `include/` firmware, `source/` the
+kernel itself (never included from outside), `program/` programs. The
+interpreter (`vm/`) and the devices (`hw/`) have the same three.
+
 | Header | For |
 |---|---|
-| `os.h` | the host: everything it can add and call |
-| `fs.h` | the host: mounting file systems |
-| `include/wasm-rtos.h` | programs: the kernel's calls (the ABI) |
-| `os_internal.h` | the kernel's files and the ABI layer, and the devices' names for kernel calls |
-| `os_kernel.h` | the kernel's own files: their structures, then what each file offers the others, grouped by file |
-| `wasi.h` | WASI's numbers the file calls use |
+| `include/wasm-rtos/os.h` | the host: everything it can add and call |
+| `include/wasm-rtos/fs.h` | the host: mounting file systems |
+| `program/wasm-rtos.h` | programs: the kernel's calls (the ABI) |
+| `source/os_internal.h` | the kernel's files and the ABI layer, and the devices' names for kernel calls |
+| `source/os_kernel.h` | the kernel's own files: their structures, then what each file offers the others, grouped by file |
+| `source/wasi.h` | WASI's numbers the file calls use |
 
 ## Files
+
+All in `source/`.
 
 | File | Topic |
 |---|---|
@@ -86,9 +92,9 @@ reach programs through handles (`abi.c`).
 
 | For | Look in |
 |---|---|
-| a new call programs make | `include/wasm-rtos.h`, `wit/`, `docs/abi.md`, then `abi.c` or the device's file in `hw/` |
-| something the host adds by a call | `os.h`, then the file of its topic above |
+| a new call programs make | `program/wasm-rtos.h`, `wit/`, `docs/abi.md`, then `abi.c` or the device's file in `hw/source/` |
+| something the host adds by a call | `include/wasm-rtos/os.h`, then the file of its topic above |
 | why a task waits or does not run | `sched.c` |
 | a program that does not start | `load.c`, then `error.c` for what was recorded |
 | memory, limits, swap | `memory.c`, `page.c`, `snapshot.c` |
-| a device | `hw/`, its own file (`gpio.c`, `bus.c`, `uart.c`...) |
+| a device | `hw/source/`, its own file (`gpio.c`, `bus.c`, `uart.c`...) |

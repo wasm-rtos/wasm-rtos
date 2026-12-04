@@ -3,7 +3,7 @@
 Checks that ABI 1.x keeps its promise (docs/decisions.md, 8).
 
 1. The three descriptions of the calls agree: wit/kernel.wit, the header
-   include/wasm-rtos.h and the kernel's tables (abi.c and every driver's
+   program/wasm-rtos.h and the kernel's tables (abi.c and every driver's
    OsDriverCall table). Each call is compared by interface, name, the core
    wasm signature it lowers to and the minor version that added it.
 2. Every line of every frozen list docs/abi-1.<minor>.txt is still true:
@@ -113,8 +113,8 @@ def c_param_letter(param):
 
 
 def header_calls_and_constants():
-    # The kernel's header and the devices' part of it (hw/include, kernel decision 15).
-    raw = read("include/wasm-rtos.h") + "\n" + read("hw/include/wasm-rtos-hw.h")
+    # The kernel's header and the devices' part of it (hw/program, kernel decision 15).
+    raw = read("program/wasm-rtos.h") + "\n" + read("hw/program/wasm-rtos-hw.h")
     text = strip_c_comments(raw)
     calls = {}
     for match in re.finditer(r'WR_IMPORT\("([\w-]+)",\s*"([\w-]+)"\)\s*([^;]*?)\(([^;]*?)\)\s*;', text, flags=re.S):
@@ -143,12 +143,12 @@ def frozen_constant(constant):
 
 def kernel_calls():
     calls = {}
-    abi = strip_c_comments(read("abi.c"))
+    abi = strip_c_comments(read("source/abi.c"))
     table = re.search(r"g_abi_imports\[\]\s*=\s*\{(.*?)\n\};", abi, flags=re.S).group(1)
     for match in re.finditer(r'\{\s*WR_MODULE\("([\w-]+)"\),\s*"([\w-]+)",\s*"([^"]+)",\s*\w+,\s*(\d+)U?\s*\}', table):
         calls[(match.group(1), match.group(2))] = (match.group(3), int(match.group(4)))
     # The kernel's own calls and the devices' (hw/, a library of their own).
-    for path in sorted(glob.glob(os.path.join(ROOT, "*.c")) + glob.glob(os.path.join(ROOT, "hw", "*.c"))):
+    for path in sorted(glob.glob(os.path.join(ROOT, "source", "*.c")) + glob.glob(os.path.join(ROOT, "hw", "source", "*.c"))):
         text = strip_c_comments(read(os.path.relpath(path, ROOT)))
         for table in re.finditer(r"static const HwDriverCall (\w+)\[\]\s*=\s*\{(.*?)\n\};", text, flags=re.S):
             driver = re.search(r"\.interface\s*=\s*\"([\w-]+)\",(?:(?!\};).)*?\.calls\s*=\s*%s\b" % table.group(1),
@@ -162,7 +162,7 @@ def kernel_calls():
 
 
 def kernel_version():
-    text = read("os.h")
+    text = read("include/wasm-rtos/os.h")
     major = re.search(r"#define OS_ABI_VERSION_MAJOR (\d+)U", text).group(1)
     minor = re.search(r"#define OS_ABI_VERSION_MINOR (\d+)U", text).group(1)
     return "%s.%s.0" % (major, minor)
@@ -222,7 +222,7 @@ def main():
         elif wit[key] != (signature, since):
             problems.append("%s: kernel %s since 1.%d, wit %s since 1.%d" % ((name(key), signature, since) + wit[key]))
         if key not in header:
-            problems.append("%s: in the kernel but not in include/wasm-rtos.h or hw/include/wasm-rtos-hw.h" % name(key))
+            problems.append("%s: in the kernel but not in program/wasm-rtos.h or hw/program/wasm-rtos-hw.h" % name(key))
         elif header[key][0] != signature:
             problems.append("%s: kernel %s, header %s" % (name(key), signature, header[key][0]))
 

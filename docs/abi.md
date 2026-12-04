@@ -26,7 +26,7 @@ kernel's CI fails when one of its lines stops being true.
 | 1.8 | `dac` |
 
 [`wit/kernel.wit`](../wit/kernel.wit) describes the interfaces;
-[`include/wasm-rtos.h`](../include/wasm-rtos.h) declares them for C and C++.
+[`program/wasm-rtos.h`](../program/wasm-rtos.h) declares them for C and C++.
 
 ## What a program is
 
