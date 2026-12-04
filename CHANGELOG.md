@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A profile of what runs** (decision 22): `os_profile_add` counts the
+  calls and time of every host function programs import, named by the
+  import, times each slice and samples the program's function where it
+  stopped; `os_profile_report` gives the period's table. Added by a call,
+  on the host's clock and tables.
+
 - **On wasm-rtos-vm decision 33** (2026-12-03): a call within an instance
   needs no object of the function, so a task takes less heap (on the
   board checks: ESP32 315 bytes a program, Black Pill 278, 12 programs at

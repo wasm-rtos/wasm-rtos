@@ -67,6 +67,15 @@ typedef struct OsProcessHooks
     WmResult (*module_take)(OsProgram* program, WmModule** out_module);
 } OsProcessHooks;
 
+/* Profiling's part in the rest of the kernel (os_profile_add), NULL before. */
+typedef struct OsProfileHooks
+{
+    uint32_t (*now)(void);
+    void (*imported)(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
+                     const WmFunc* func);
+    void (*slice)(OsTaskHandle task, uint32_t start);
+} OsProfileHooks;
+
 #define OS_TASK_NAME_MAX 32U
 #define OS_ERROR_DETAIL_MAX 96U
 #ifndef OS_MAX_SPAWNED_TASKS
@@ -285,6 +294,8 @@ typedef struct OsState
     const OsCodeHooks* code;
     /* Processes, once added (OsProcessHooks). */
     const OsProcessHooks* proc;
+    /* Profiling, once added (decision 22): an import linked, a slice run. */
+    const struct OsProfileHooks* profile;
     const OsLoader* loaders[OS_MAX_LOADERS];
     uint32_t loader_count;
     OsClockPort clock_port;

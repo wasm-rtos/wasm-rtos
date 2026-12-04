@@ -2334,3 +2334,78 @@ parsed module stays, so the answer stays.
 | 5 | Swap, deep sleep, the pager's snapshot with the module's instance | `os.c`, `snapshot.c`, `system.c` | |
 | 6 | Tests: the suite's WASI programs on the module and native; swapped out inside a WASI call and back; a module with data or its own memory refused | wasm-rtos-tests | |
 | 7 | Boards: ESP32, Black Pill; `wasi.wasm` from flash and from the card | board tests | |
+
+## 22. A profile of what runs
+
+**Decided and built (2026-12-04).** The user, after an Arduino display
+library ran unmodified but slowly on an ESP32: «делай сначала
+профилировщик», before optimizing anything.
+
+### Problem
+
+Where a program's time goes on a board was guessed: its own code, the
+host functions it calls (the kernel's interfaces, a driver, the board's
+port), or how often it calls them. Guesses that day were wrong twice
+(paged memory, the bus's frequency); the board's own clock measured the
+port alone.
+
+### Decision
+
+`os_profile_add(&profile)`, a profiler that samples, as `perf` does, with
+exact counts of the calls out:
+
+```c
+static OsProfileCall calls[48];
+static OsProfileSample samples[128];
+static OsProfile profile = {cycles, 240, calls, 48, samples, 128};   /* the clock, its units in a microsecond */
+os_profile_add(&profile);           /* before the programs it is to see */
+...
+os_profile_report(line, NULL);      /* the period since the last report, one line at a time */
+```
+
+- **Host functions**: the interpreter counts the calls and time of every
+  host function made after it (wasm-rtos-vm decision 34); the kernel names
+  each by the first import linked to it (`module.name`), when a program is
+  linked, so the kernel's interfaces, the devices', WASI's and a host's
+  own are all seen alike.
+- **Slices**: each is timed; where it stopped (fuel, a yield, a wait) is a
+  sample of the program's function (`wm_frames`). Samples fall every
+  slice's fuel, so they count where instructions go; the function's name
+  is copied from the name section when its row is made, and outlives the
+  program.
+- **The report**: the period, the programs' share of it, host calls
+  against wasm (the rest of the slices), the host functions by time
+  (calls, total, each), the programs' functions by samples. The counts
+  begin again after it.
+- **The host's**: the clock (processor cycles on a board), the tables;
+  none of it is allocated. A host that never calls it links none of it:
+  the scheduler and the linker test one pointer.
+
+### Why
+
+- On an ESP32 drawing to an ST7735 through an unmodified Adafruit library,
+  its first report named what the guesses had not: 74.5 us in each call of
+  the bus, a third of the program's time in the Arduino core's
+  `SPIClass::device()` (settings compared at every byte), and the
+  program's code running at about 1 us an instruction where CoreMark runs
+  at 53 ns.
+- A host decides what to look at and when, as with every part added by a
+  call.
+
+### Instead
+
+- **Exact time per wasm function**: a hook at every call and return in
+  both loops; sampling costs nothing in them.
+- **A timer interrupt sampling the program counter**: a port per board,
+  and the interpreter's C frames say nothing of the program's.
+- **The board's tools** (a debugger's trace, ESP-IDF's): per board, and
+  blind to which program and function.
+
+### Checks
+
+- wasm-rtos-tests `profile`: added with no clock refused; a program
+  yields 25 times and spins: its report names WASI's `sched_yield` with 25
+  calls, and `spin` as where the samples fell, after the program ended;
+  the slices timed; a second report has nothing. Broken on purpose
+  (slices not timed): it fails.
+- On an ESP32 with the display, the report above, every two seconds.

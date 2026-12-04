@@ -243,7 +243,14 @@ OsStatus os_schedule(void)
     os_recalculate_task_counters();
 
     /* memory.grow while it runs is charged to the task's store by the interpreter itself. */
-    run_result = os_run_task_slice(task);
+    {
+        uint32_t profiled = g_os.profile != NULL ? g_os.profile->now() : 0U;
+        run_result = os_run_task_slice(task);
+        if (g_os.profile != NULL)
+        {
+            g_os.profile->slice(task, profiled);
+        }
+    }
     ++task->run_count;
     os_task_count_fuel(task);
 
