@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "vm/source/wm.h"
+#include "vm/include/wm.h"
 #include "hw/hw_host.h"
 
 /*

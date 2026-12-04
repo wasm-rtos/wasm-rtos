@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The interpreter's headers from its `include/`** (wasm-rtos-vm's
+  include/ folder): the kernel includes `vm/include/wm.h`, `wm_heap.h` and
+  `wm_wasi.h`; a build adds `-Ivm/include` where it added `-Ivm/source`.
+  The sources are built as before (`vm/source/*.c`).
+
 - **One topic a file** (no change in behavior): `os.c` held the kernel's
   start and imports, a task's program, its memory, errors and named
   objects; they are now `os.c`, `load.c`, `memory.c`, `error.c` and
