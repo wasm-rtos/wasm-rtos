@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A call with a handle is cheaper**: the calling task's handles are read
+  from the kernel's state, not through two calls into other files, on
+  every call that takes a handle (pins, buses, queues, mutexes and the
+  rest). An ESP32 `gpio.set` 3450 -> 3250 ns, 19 instructions fewer a
+  call on a computer; the code is smaller (Xtensa 92 bytes, Cortex-M4 4).
+
 - **A profile of what runs** (decision 22): `os_profile_add` counts the
   calls and time of every host function programs import, named by the
   import, times each slice and samples the program's function where it
