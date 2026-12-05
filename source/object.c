@@ -1,52 +1,87 @@
 /*
- * Named kernel objects (queues, mutexes, semaphores, event groups, timers):
- * their names and fields, found by name, adopted, held and let go by the
- * tasks that use them.
+ * Kernel objects (queues, mutexes, semaphores, event groups, timers): what
+ * every kind shares (OsObject) — its list, ids, finding one — and their
+ * names, found by name, adopted, held and let go by the tasks that use them.
  */
 #include "os_kernel.h"
 
-uint8_t os_object_fields(OsObjectType type, uint32_t id, OsObjectFields* out)
+/* Last of its kind, with the next id. */
+void os_object_add(OsObjectType kind, OsObject* object)
 {
-    switch (type)
+    OsObject* cursor = OS_OBJECTS(kind);
+
+    object->id = OS_NEXT_ID(kind)++;
+    object->previous = NULL;
+    object->next = NULL;
+    if (cursor == NULL)
     {
-        case OS_OBJECT_QUEUE:
-        {
-            OsQueueHandle object = os_queue_find_by_id(id);
-            if (object == NULL) return 0U;
-            OS_OBJECT_FIELDS_OF(object, out);
-            return 1U;
-        }
-        case OS_OBJECT_MUTEX:
-        {
-            OsMutexHandle object = os_mutex_find_by_id(id);
-            if (object == NULL) return 0U;
-            OS_OBJECT_FIELDS_OF(object, out);
-            return 1U;
-        }
-        case OS_OBJECT_SEMAPHORE:
-        {
-            OsSemaphoreHandle object = os_semaphore_find_by_id(id);
-            if (object == NULL) return 0U;
-            OS_OBJECT_FIELDS_OF(object, out);
-            return 1U;
-        }
-        case OS_OBJECT_EVENT_GROUP:
-        {
-            OsEventGroupHandle object = os_event_group_find_by_id(id);
-            if (object == NULL) return 0U;
-            OS_OBJECT_FIELDS_OF(object, out);
-            return 1U;
-        }
-        case OS_OBJECT_TIMER:
-        {
-            OsTimerHandle object = os_timer_find_by_id(id);
-            if (object == NULL) return 0U;
-            OS_OBJECT_FIELDS_OF(object, out);
-            return 1U;
-        }
-        default:
-            return 0U;
+        OS_OBJECTS(kind) = object;
+        return;
     }
+    while (cursor->next != NULL)
+    {
+        cursor = cursor->next;
+    }
+    cursor->next = object;
+    object->previous = cursor;
+}
+
+void os_object_remove(OsObjectType kind, OsObject* object)
+{
+    if (object->previous != NULL)
+    {
+        object->previous->next = object->next;
+    }
+    else if (OS_OBJECTS(kind) == object)
+    {
+        OS_OBJECTS(kind) = object->next;
+    }
+    if (object->next != NULL)
+    {
+        object->next->previous = object->previous;
+    }
+    object->previous = NULL;
+    object->next = NULL;
+}
+
+/* The object id of a kind, NULL when there is none. */
+OsObject* os_object_get(OsObjectType kind, uint32_t id)
+{
+    OsObject* object = NULL;
+
+    if (id == 0U || kind < OS_OBJECT_QUEUE || kind > OS_OBJECT_TIMER)
+    {
+        return NULL;
+    }
+    for (object = OS_OBJECTS(kind); object != NULL; object = object->next)
+    {
+        if (object->id == id)
+        {
+            return object;
+        }
+    }
+    return NULL;
+}
+
+/* An object's memory: its name, then itself. */
+void os_object_free(OsObject* object)
+{
+    free(object->name);
+    free(object);
+}
+
+/* Every object of a kind freed, at shutdown. */
+void os_objects_free(OsObjectType kind, void (*free_object)(OsObject* object))
+{
+    OsObject* object = OS_OBJECTS(kind);
+
+    while (object != NULL)
+    {
+        OsObject* next = object->next;
+        free_object(object);
+        object = next;
+    }
+    OS_OBJECTS(kind) = NULL;
 }
 
 uint8_t os_object_name_matches(const char* object_name, const char* name, uint32_t name_length)
@@ -57,9 +92,9 @@ uint8_t os_object_name_matches(const char* object_name, const char* name, uint32
 
 OsStatus os_object_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t name_length)
 {
-    OsObjectFields fields;
+    OsObject* object = os_object_get(type, id);
 
-    if (!os_object_fields(type, id, &fields))
+    if (object == NULL)
     {
         return OS_STATUS_INVALID_ARGUMENT;
     }
@@ -72,72 +107,73 @@ OsStatus os_object_adopt(OsObjectType type, uint32_t id, const char* name, uint3
         }
         memcpy(copy, name, name_length);
         copy[name_length] = '\0';
-        free(*fields.name);
-        *fields.name = copy;
+        free(object->name);
+        object->name = copy;
     }
-    *fields.guest_owned = 1U;
-    *fields.guest_refs = 1U;
+    object->guest_owned = 1U;
+    object->guest_refs = 1U;
     return OS_STATUS_OK;
 }
 
 uint32_t os_object_find_by_name(OsObjectType type, const char* name, uint32_t name_length)
 {
-    if (name == NULL || name_length == 0U)
+    const OsObject* object = NULL;
+
+    if (name == NULL || name_length == 0U || type < OS_OBJECT_QUEUE || type > OS_OBJECT_TIMER)
     {
         return 0U;
     }
-    switch (type)
+    for (object = OS_OBJECTS(type); object != NULL; object = object->next)
     {
-        case OS_OBJECT_QUEUE: OS_FIND_NAMED(g_os.queue_list, OsQueueHandle);
-        case OS_OBJECT_MUTEX: OS_FIND_NAMED(g_os.mutex_list, OsMutexHandle);
-        case OS_OBJECT_SEMAPHORE: OS_FIND_NAMED(g_os.semaphore_list, OsSemaphoreHandle);
-        case OS_OBJECT_EVENT_GROUP: OS_FIND_NAMED(g_os.event_group_list, OsEventGroupHandle);
-        case OS_OBJECT_TIMER: OS_FIND_NAMED(g_os.timer_list, OsTimerHandle);
-        default: return 0U;
+        if (os_object_name_matches(object->name, name, name_length))
+        {
+            return object->id;
+        }
     }
+    return 0U;
 }
 
 void os_object_retain(OsObjectType type, uint32_t id)
 {
-    OsObjectFields fields;
+    OsObject* object = os_object_get(type, id);
 
-    if (os_object_fields(type, id, &fields) && *fields.guest_owned)
+    if (object != NULL && object->guest_owned)
     {
-        ++*fields.guest_refs;
+        ++object->guest_refs;
     }
 }
 
 void os_object_release(OsObjectType type, uint32_t id)
 {
-    OsObjectFields fields;
+    OsObject* object = os_object_get(type, id);
 
-    if (!os_object_fields(type, id, &fields) || !*fields.guest_owned)
+    if (object == NULL || !object->guest_owned)
     {
         return;
     }
-    if (*fields.guest_refs > 1U)
+    if (object->guest_refs > 1U)
     {
-        --*fields.guest_refs;
+        --object->guest_refs;
         return;
     }
     switch (type)
     {
-        case OS_OBJECT_QUEUE: os_queue_delete(os_queue_find_by_id(id)); break;
-        case OS_OBJECT_MUTEX: os_mutex_delete(os_mutex_find_by_id(id)); break;
-        case OS_OBJECT_SEMAPHORE: os_semaphore_delete(os_semaphore_find_by_id(id)); break;
-        case OS_OBJECT_EVENT_GROUP: os_event_group_delete(os_event_group_find_by_id(id)); break;
-        case OS_OBJECT_TIMER: os_timer_delete(os_timer_find_by_id(id)); break;
+        case OS_OBJECT_QUEUE: os_queue_delete((OsQueueHandle)object); break;
+        case OS_OBJECT_MUTEX: os_mutex_delete((OsMutexHandle)object); break;
+        case OS_OBJECT_SEMAPHORE: os_semaphore_delete((OsSemaphoreHandle)object); break;
+        case OS_OBJECT_EVENT_GROUP: os_event_group_delete((OsEventGroupHandle)object); break;
+        case OS_OBJECT_TIMER: os_timer_delete((OsTimerHandle)object); break;
         default: break;
     }
 }
 
 OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name)
 {
-    OsObjectFields fields;
+    OsObject* object = os_object_get(type, id);
     size_t length = name != NULL ? strlen(name) : 0U;
     char* copy = NULL;
 
-    if (id == 0U || !os_object_fields(type, id, &fields))
+    if (object == NULL)
     {
         return OS_STATUS_INVALID_ARGUMENT;
     }
@@ -154,7 +190,7 @@ OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name)
         }
         memcpy(copy, name, length + 1U);
     }
-    free(*fields.name);
-    *fields.name = copy;
+    free(object->name);
+    object->name = copy;
     return OS_STATUS_OK;
 }

@@ -2,10 +2,6 @@
 #include "os_kernel.h"
 
 static OsMutexHandle os_mutex_allocate(void);
-static void os_mutex_free(OsMutexHandle mutex);
-static void os_mutex_list_insert(OsMutexHandle mutex);
-static void os_mutex_list_remove(OsMutexHandle mutex);
-static int os_mutex_is_in_list(OsMutexHandle mutex);
 
 OsStatus os_mutex_create(OsMutexHandle* out_mutex)
 {
@@ -31,9 +27,7 @@ OsStatus os_mutex_create(OsMutexHandle* out_mutex)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
-
-    mutex->id = g_os.next_mutex_id++;
-    os_mutex_list_insert(mutex);
+    os_object_add(OS_OBJECT_MUTEX, &mutex->object);
     *out_mutex = mutex;
     return OS_STATUS_OK;
 }
@@ -42,7 +36,7 @@ void os_mutex_delete(OsMutexHandle mutex)
 {
     OsTaskHandle task = NULL;
 
-    if (mutex == NULL || !os_mutex_is_in_list(mutex))
+    if (!os_object_exists(OS_OBJECT_MUTEX, mutex))
     {
         return;
     }
@@ -57,8 +51,8 @@ void os_mutex_delete(OsMutexHandle mutex)
     }
 
     mutex->owner = NULL;
-    os_mutex_list_remove(mutex);
-    os_mutex_free(mutex);
+    os_object_remove(OS_OBJECT_MUTEX, &mutex->object);
+    os_object_free(&mutex->object);
     os_recompute_task_priorities();
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
@@ -66,32 +60,17 @@ void os_mutex_delete(OsMutexHandle mutex)
 
 uint32_t os_mutex_get_id(OsMutexHandle mutex)
 {
-    if (mutex == NULL || !os_mutex_is_in_list(mutex))
+    if (!os_object_exists(OS_OBJECT_MUTEX, mutex))
     {
         return 0U;
     }
 
-    return mutex->id;
+    return mutex->object.id;
 }
 
 OsMutexHandle os_mutex_find_by_id(uint32_t mutex_id)
 {
-    OsMutexHandle mutex = NULL;
-
-    if (mutex_id == 0U)
-    {
-        return NULL;
-    }
-
-    for (mutex = g_os.mutex_list; mutex != NULL; mutex = mutex->next)
-    {
-        if (mutex->id == mutex_id)
-        {
-            return mutex;
-        }
-    }
-
-    return NULL;
+    return (OsMutexHandle)os_object_get(OS_OBJECT_MUTEX, mutex_id);
 }
 
 OsStatus os_mutex_lock(OsMutexHandle mutex, uint32_t timeout_ms)
@@ -104,7 +83,7 @@ OsStatus os_mutex_lock(OsMutexHandle mutex, uint32_t timeout_ms)
         return OS_STATUS_INVALID_ARGUMENT;
     }
 
-    if (!os_mutex_is_in_list(mutex))
+    if (!os_object_exists(OS_OBJECT_MUTEX, mutex))
     {
         return OS_STATUS_MUTEX_NOT_FOUND;
     }
@@ -163,7 +142,7 @@ OsStatus os_mutex_unlock(OsMutexHandle mutex)
         return OS_STATUS_INVALID_ARGUMENT;
     }
 
-    if (!os_mutex_is_in_list(mutex))
+    if (!os_object_exists(OS_OBJECT_MUTEX, mutex))
     {
         return OS_STATUS_MUTEX_NOT_FOUND;
     }
@@ -188,7 +167,7 @@ OsStatus os_mutex_unlock(OsMutexHandle mutex)
 
 OsTaskHandle os_mutex_get_owner(OsMutexHandle mutex)
 {
-    if (mutex == NULL || !os_mutex_is_in_list(mutex))
+    if (!os_object_exists(OS_OBJECT_MUTEX, mutex))
     {
         return NULL;
     }
@@ -201,93 +180,9 @@ static OsMutexHandle os_mutex_allocate(void)
     return (OsMutexHandle)calloc(1U, sizeof(struct OsMutex));
 }
 
-static void os_mutex_free(OsMutexHandle mutex)
-{
-    if (mutex != NULL)
-    {
-        free(mutex->name);
-    }
-    free(mutex);
-}
-
-static void os_mutex_list_insert(OsMutexHandle mutex)
-{
-    OsMutexHandle cursor = NULL;
-
-    if (mutex == NULL)
-    {
-        return;
-    }
-
-    mutex->previous = NULL;
-    mutex->next = NULL;
-
-    if (g_os.mutex_list == NULL)
-    {
-        g_os.mutex_list = mutex;
-        return;
-    }
-
-    for (cursor = g_os.mutex_list; cursor->next != NULL; cursor = cursor->next)
-    {
-    }
-
-    cursor->next = mutex;
-    mutex->previous = cursor;
-}
-
-static void os_mutex_list_remove(OsMutexHandle mutex)
-{
-    if (mutex == NULL)
-    {
-        return;
-    }
-
-    if (mutex->previous != NULL)
-    {
-        mutex->previous->next = mutex->next;
-    }
-    else if (g_os.mutex_list == mutex)
-    {
-        g_os.mutex_list = mutex->next;
-    }
-
-    if (mutex->next != NULL)
-    {
-        mutex->next->previous = mutex->previous;
-    }
-
-    mutex->previous = NULL;
-    mutex->next = NULL;
-}
-
-static int os_mutex_is_in_list(OsMutexHandle mutex)
-{
-    OsMutexHandle cursor = NULL;
-
-    for (cursor = g_os.mutex_list; cursor != NULL; cursor = cursor->next)
-    {
-        if (cursor == mutex)
-        {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
 void os_mutex_free_all(void)
 {
-    OsMutexHandle mutex = g_os.mutex_list;
-
-    while (mutex != NULL)
-    {
-        OsMutexHandle next = mutex->next;
-        os_mutex_free(mutex);
-        mutex = next;
-    }
-
-    g_os.mutex_list = NULL;
+    os_objects_free(OS_OBJECT_MUTEX, os_object_free);
 }
 
 void os_recompute_task_priorities(void)
@@ -319,7 +214,7 @@ void os_recompute_task_priorities(void)
             }
 
             mutex = task->wait_object.mutex;
-            owner = mutex != NULL && os_mutex_is_in_list(mutex)
+            owner = mutex != NULL && os_object_exists(OS_OBJECT_MUTEX, mutex)
                 ? mutex->owner
                 : NULL;
             if (owner != NULL && owner->state != OS_TASK_DEAD &&
@@ -342,7 +237,7 @@ void os_release_task_mutexes(OsTaskHandle task)
         return;
     }
 
-    for (mutex = g_os.mutex_list; mutex != NULL; mutex = mutex->next)
+    for (OS_EACH(mutex, OS_OBJECT_MUTEX))
     {
         if (mutex->owner == task)
         {

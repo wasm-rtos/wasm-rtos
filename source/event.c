@@ -2,9 +2,6 @@
 #include "os_kernel.h"
 
 static OsEventGroupHandle os_event_group_allocate(void);
-static void os_event_group_free(OsEventGroupHandle event_group);
-static void os_event_group_list_insert(OsEventGroupHandle event_group);
-static void os_event_group_list_remove(OsEventGroupHandle event_group);
 static uint8_t os_event_group_condition_met(
     uint32_t current_bits,
     uint32_t bits_to_wait_for,
@@ -36,9 +33,7 @@ OsStatus os_event_group_create(OsEventGroupHandle* out_event_group)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
-
-    event_group->id = g_os.next_event_group_id++;
-    os_event_group_list_insert(event_group);
+    os_object_add(OS_OBJECT_EVENT_GROUP, &event_group->object);
     *out_event_group = event_group;
     return OS_STATUS_OK;
 }
@@ -47,7 +42,7 @@ void os_event_group_delete(OsEventGroupHandle event_group)
 {
     OsTaskHandle task = NULL;
 
-    if (event_group == NULL || !os_event_group_is_in_list(event_group))
+    if (!os_object_exists(OS_OBJECT_EVENT_GROUP, event_group))
     {
         return;
     }
@@ -61,47 +56,30 @@ void os_event_group_delete(OsEventGroupHandle event_group)
         }
     }
 
-    os_event_group_list_remove(event_group);
-    os_event_group_free(event_group);
+    os_object_remove(OS_OBJECT_EVENT_GROUP, &event_group->object);
+    os_object_free(&event_group->object);
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
 }
 
 uint32_t os_event_group_get_id(OsEventGroupHandle event_group)
 {
-    if (event_group == NULL || !os_event_group_is_in_list(event_group))
+    if (!os_object_exists(OS_OBJECT_EVENT_GROUP, event_group))
     {
         return 0U;
     }
 
-    return event_group->id;
+    return event_group->object.id;
 }
 
 OsEventGroupHandle os_event_group_find_by_id(uint32_t event_group_id)
 {
-    OsEventGroupHandle event_group = NULL;
-
-    if (event_group_id == 0U)
-    {
-        return NULL;
-    }
-
-    for (event_group = g_os.event_group_list;
-         event_group != NULL;
-         event_group = event_group->next)
-    {
-        if (event_group->id == event_group_id)
-        {
-            return event_group;
-        }
-    }
-
-    return NULL;
+    return (OsEventGroupHandle)os_object_get(OS_OBJECT_EVENT_GROUP, event_group_id);
 }
 
 uint32_t os_event_group_get_bits(OsEventGroupHandle event_group)
 {
-    if (event_group == NULL || !os_event_group_is_in_list(event_group))
+    if (!os_object_exists(OS_OBJECT_EVENT_GROUP, event_group))
     {
         return 0U;
     }
@@ -111,7 +89,7 @@ uint32_t os_event_group_get_bits(OsEventGroupHandle event_group)
 
 uint32_t os_event_group_set_bits(OsEventGroupHandle event_group, uint32_t bits)
 {
-    if (event_group == NULL || !os_event_group_is_in_list(event_group))
+    if (!os_object_exists(OS_OBJECT_EVENT_GROUP, event_group))
     {
         return 0U;
     }
@@ -128,7 +106,7 @@ uint32_t os_event_group_clear_bits(OsEventGroupHandle event_group, uint32_t bits
 {
     uint32_t previous_bits = 0U;
 
-    if (event_group == NULL || !os_event_group_is_in_list(event_group))
+    if (!os_object_exists(OS_OBJECT_EVENT_GROUP, event_group))
     {
         return 0U;
     }
@@ -154,7 +132,7 @@ OsStatus os_event_group_wait_bits(
         return OS_STATUS_INVALID_ARGUMENT;
     }
 
-    if (!os_event_group_is_in_list(event_group))
+    if (!os_object_exists(OS_OBJECT_EVENT_GROUP, event_group))
     {
         return OS_STATUS_EVENT_GROUP_NOT_FOUND;
     }
@@ -211,97 +189,9 @@ static OsEventGroupHandle os_event_group_allocate(void)
     return (OsEventGroupHandle)calloc(1U, sizeof(struct OsEventGroup));
 }
 
-static void os_event_group_free(OsEventGroupHandle event_group)
-{
-    if (event_group != NULL)
-    {
-        free(event_group->name);
-    }
-    free(event_group);
-}
-
-static void os_event_group_list_insert(OsEventGroupHandle event_group)
-{
-    OsEventGroupHandle cursor = NULL;
-
-    if (event_group == NULL)
-    {
-        return;
-    }
-
-    event_group->previous = NULL;
-    event_group->next = NULL;
-
-    if (g_os.event_group_list == NULL)
-    {
-        g_os.event_group_list = event_group;
-        return;
-    }
-
-    for (cursor = g_os.event_group_list;
-         cursor->next != NULL;
-         cursor = cursor->next)
-    {
-    }
-
-    cursor->next = event_group;
-    event_group->previous = cursor;
-}
-
-static void os_event_group_list_remove(OsEventGroupHandle event_group)
-{
-    if (event_group == NULL)
-    {
-        return;
-    }
-
-    if (event_group->previous != NULL)
-    {
-        event_group->previous->next = event_group->next;
-    }
-    else if (g_os.event_group_list == event_group)
-    {
-        g_os.event_group_list = event_group->next;
-    }
-
-    if (event_group->next != NULL)
-    {
-        event_group->next->previous = event_group->previous;
-    }
-
-    event_group->previous = NULL;
-    event_group->next = NULL;
-}
-
-int os_event_group_is_in_list(OsEventGroupHandle event_group)
-{
-    OsEventGroupHandle cursor = NULL;
-
-    for (cursor = g_os.event_group_list;
-         cursor != NULL;
-         cursor = cursor->next)
-    {
-        if (cursor == event_group)
-        {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
 void os_event_group_free_all(void)
 {
-    OsEventGroupHandle event_group = g_os.event_group_list;
-
-    while (event_group != NULL)
-    {
-        OsEventGroupHandle next = event_group->next;
-        os_event_group_free(event_group);
-        event_group = next;
-    }
-
-    g_os.event_group_list = NULL;
+    os_objects_free(OS_OBJECT_EVENT_GROUP, os_object_free);
 }
 
 static uint8_t os_event_group_condition_met(
@@ -326,7 +216,7 @@ static void os_event_group_wake_waiters(OsEventGroupHandle event_group)
     uint32_t matching_bits = 0U;
     uint32_t bits_to_clear = 0U;
 
-    if (event_group == NULL || !os_event_group_is_in_list(event_group))
+    if (!os_object_exists(OS_OBJECT_EVENT_GROUP, event_group))
     {
         return;
     }
