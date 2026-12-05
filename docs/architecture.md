@@ -48,7 +48,7 @@ All in `source/`.
 | `load.c` | a task's program: its metadata, its module loaded and instantiated, its entry function checked and called, all of it let go |
 | `memory.c` | a task's memory: its limit and use, reading and writing it, the program memory a call works on (`os_guest_*`) |
 | `error.c` | the last error, a task's error, the interpreter's results as statuses |
-| `object.c` | named objects: named, found by name, held and let go |
+| `object.c` | what every kernel object shares (`OsObject`): its list, id, finding it; names, found by name, held and let go |
 | `task.c` | tasks: create, delay, suspend, priorities, what is known of them, how they end |
 | `process.c` | processes: programs spawned at run time, waited for and reclaimed (`os_processes_add`) |
 | `sched.c` | the clock, waits and the scheduler that runs task slices |

@@ -122,11 +122,10 @@ OsStatus os_init(void)
     os_shutdown();
 
     g_os.next_task_id = 1U;
-    g_os.next_queue_id = 1U;
-    g_os.next_mutex_id = 1U;
-    g_os.next_semaphore_id = 1U;
-    g_os.next_event_group_id = 1U;
-    g_os.next_timer_id = 1U;
+    for (uint32_t kind = OS_OBJECT_QUEUE; kind <= OS_OBJECT_TIMER; ++kind)
+    {
+        OS_NEXT_ID(kind) = 1U;
+    }
     g_os.next_wait_sequence = 1U;
     wm_set_store_growing(os_store_growing);
     g_os.initialized = 1U;

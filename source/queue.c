@@ -2,10 +2,7 @@
 #include "os_kernel.h"
 
 static OsQueueHandle os_queue_allocate(void);
-static void os_queue_free(OsQueueHandle queue);
-static void os_queue_list_insert(OsQueueHandle queue);
-static void os_queue_list_remove(OsQueueHandle queue);
-static int os_queue_is_in_list(OsQueueHandle queue);
+static void os_queue_free(OsObject* object);
 static OsStatus os_queue_deliver_to_waiting_receiver(
     OsTaskHandle task,
     const void* item
@@ -52,14 +49,13 @@ OsStatus os_queue_create(
     queue->storage = (uint8_t*)calloc(1U, storage_size);
     if (queue->storage == NULL)
     {
-        os_queue_free(queue);
+        os_queue_free(&queue->object);
         return OS_STATUS_OUT_OF_MEMORY;
     }
 
-    queue->id = g_os.next_queue_id++;
     queue->item_size = item_size;
     queue->item_count = item_count;
-    os_queue_list_insert(queue);
+    os_object_add(OS_OBJECT_QUEUE, &queue->object);
 
     *out_queue = queue;
     return OS_STATUS_OK;
@@ -69,7 +65,7 @@ void os_queue_delete(OsQueueHandle queue)
 {
     OsTaskHandle task = NULL;
 
-    if (queue == NULL || !os_queue_is_in_list(queue))
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
         return;
     }
@@ -84,40 +80,25 @@ void os_queue_delete(OsQueueHandle queue)
         }
     }
 
-    os_queue_list_remove(queue);
-    os_queue_free(queue);
+    os_object_remove(OS_OBJECT_QUEUE, &queue->object);
+    os_queue_free(&queue->object);
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
 }
 
 uint32_t os_queue_get_id(OsQueueHandle queue)
 {
-    if (queue == NULL || !os_queue_is_in_list(queue))
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
         return 0U;
     }
 
-    return queue->id;
+    return queue->object.id;
 }
 
 OsQueueHandle os_queue_find_by_id(uint32_t queue_id)
 {
-    OsQueueHandle queue = NULL;
-
-    if (queue_id == 0U)
-    {
-        return NULL;
-    }
-
-    for (queue = g_os.queue_list; queue != NULL; queue = queue->next)
-    {
-        if (queue->id == queue_id)
-        {
-            return queue;
-        }
-    }
-
-    return NULL;
+    return (OsQueueHandle)os_object_get(OS_OBJECT_QUEUE, queue_id);
 }
 
 OsStatus os_queue_send(OsQueueHandle queue, const void* item)
@@ -131,7 +112,7 @@ OsStatus os_queue_send(OsQueueHandle queue, const void* item)
         return OS_STATUS_INVALID_ARGUMENT;
     }
 
-    if (!os_queue_is_in_list(queue))
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
         return OS_STATUS_QUEUE_NOT_FOUND;
     }
@@ -168,7 +149,7 @@ OsStatus os_queue_receive(OsQueueHandle queue, void* out_item)
         return OS_STATUS_INVALID_ARGUMENT;
     }
 
-    if (!os_queue_is_in_list(queue))
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
         return OS_STATUS_QUEUE_NOT_FOUND;
     }
@@ -333,7 +314,7 @@ OsStatus os_queue_receive_wait_guest(OsQueueHandle queue, uint32_t address, uint
     OsGuestBuffer item;
     OsStatus status = OS_STATUS_OK;
 
-    if (queue == NULL || !os_queue_is_in_list(queue))
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
         return OS_STATUS_QUEUE_NOT_FOUND;
     }
@@ -365,7 +346,7 @@ OsStatus os_queue_receive_wait_guest(OsQueueHandle queue, uint32_t address, uint
 
 uint32_t os_queue_get_count(OsQueueHandle queue)
 {
-    if (queue == NULL || !os_queue_is_in_list(queue))
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
         return 0U;
     }
@@ -375,12 +356,12 @@ uint32_t os_queue_get_count(OsQueueHandle queue)
 
 uint32_t os_queue_get_item_size(OsQueueHandle queue)
 {
-    return queue != NULL && os_queue_is_in_list(queue) ? queue->item_size : 0U;
+    return queue != NULL && os_object_exists(OS_OBJECT_QUEUE, queue) ? queue->item_size : 0U;
 }
 
 uint32_t os_queue_get_space(OsQueueHandle queue)
 {
-    if (queue == NULL || !os_queue_is_in_list(queue))
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
         return 0U;
     }
@@ -393,102 +374,15 @@ static OsQueueHandle os_queue_allocate(void)
     return (OsQueueHandle)calloc(1U, sizeof(struct OsQueue));
 }
 
-static void os_queue_free(OsQueueHandle queue)
+static void os_queue_free(OsObject* object)
 {
-    if (queue == NULL)
-    {
-        return;
-    }
-
-    free(queue->storage);
-    queue->storage = NULL;
-    free(queue->name);
-    free(queue);
-}
-
-static void os_queue_list_insert(OsQueueHandle queue)
-{
-    OsQueueHandle cursor = NULL;
-
-    if (queue == NULL)
-    {
-        return;
-    }
-
-    queue->previous = NULL;
-    queue->next = NULL;
-
-    if (g_os.queue_list == NULL)
-    {
-        g_os.queue_list = queue;
-        return;
-    }
-
-    for (cursor = g_os.queue_list; cursor->next != NULL; cursor = cursor->next)
-    {
-    }
-
-    cursor->next = queue;
-    queue->previous = cursor;
-}
-
-static void os_queue_list_remove(OsQueueHandle queue)
-{
-    if (queue == NULL)
-    {
-        return;
-    }
-
-    if (queue->previous != NULL)
-    {
-        queue->previous->next = queue->next;
-    }
-    else if (g_os.queue_list == queue)
-    {
-        g_os.queue_list = queue->next;
-    }
-
-    if (queue->next != NULL)
-    {
-        queue->next->previous = queue->previous;
-    }
-
-    queue->previous = NULL;
-    queue->next = NULL;
-}
-
-static int os_queue_is_in_list(OsQueueHandle queue)
-{
-    OsQueueHandle cursor = NULL;
-
-    if (queue == NULL)
-    {
-        return 0;
-    }
-
-    for (cursor = g_os.queue_list; cursor != NULL; cursor = cursor->next)
-    {
-        if (cursor == queue)
-        {
-            return 1;
-        }
-    }
-
-    return 0;
+    free(((OsQueueHandle)object)->storage);
+    os_object_free(object);
 }
 
 void os_queue_free_all(void)
 {
-    OsQueueHandle queue = g_os.queue_list;
-
-    while (queue != NULL)
-    {
-        OsQueueHandle next = queue->next;
-        os_queue_free(queue);
-        queue = next;
-    }
-
-    g_os.queue_list = NULL;
+    os_objects_free(OS_OBJECT_QUEUE, os_queue_free);
 }
 
 static OsStatus os_queue_deliver_to_waiting_receiver(
@@ -506,7 +400,7 @@ static OsStatus os_queue_deliver_to_waiting_receiver(
     }
 
     queue = task->wait_object.queue;
-    if (queue == NULL || !os_queue_is_in_list(queue))
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
         os_complete_task_wait(task, OS_STATUS_QUEUE_NOT_FOUND, 0U);
         return OS_STATUS_QUEUE_NOT_FOUND;
@@ -534,7 +428,7 @@ static void os_queue_fill_from_waiting_sender(OsQueueHandle queue)
     OsTaskHandle sender = NULL;
     uint8_t* destination = NULL;
 
-    if (queue == NULL || !os_queue_is_in_list(queue) ||
+    if (!os_object_exists(OS_OBJECT_QUEUE, queue) ||
         queue->count >= queue->item_count)
     {
         return;

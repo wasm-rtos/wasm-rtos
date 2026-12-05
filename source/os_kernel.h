@@ -165,64 +165,61 @@ typedef struct OsHostFunctionNode
     struct OsHostFunctionNode* next;
 } OsHostFunctionNode;
 
+/*
+ * What every kernel object (queue, mutex, semaphore, event group, timer)
+ * starts with: its id, the name and holds programs give it (os_internal.h),
+ * and its place in its kind's list (g_os.objects), oldest first.
+ */
+typedef struct OsObject
+{
+    uint32_t id;
+    char* name;
+    uint32_t guest_refs;
+    uint8_t guest_owned;
+    struct OsObject* previous;
+    struct OsObject* next;
+} OsObject;
+
+/* The list and the next id of a kind of object. */
+#define OS_OBJECTS(kind) g_os.objects[(kind) - OS_OBJECT_QUEUE]
+#define OS_NEXT_ID(kind) g_os.next_id[(kind) - OS_OBJECT_QUEUE]
+
+/* Each object of a kind as its own type: for (OS_EACH(queue, OS_OBJECT_QUEUE)) with queue an OsQueueHandle. */
+#define OS_EACH(item, kind) (item) = (void*)OS_OBJECTS(kind); (item) != NULL; (item) = (void*)(item)->object.next
 
 struct OsQueue
 {
-    uint32_t id;
+    OsObject object;
     uint32_t item_size;
     uint32_t item_count;
     uint32_t count;
     uint32_t head;
     uint32_t tail;
     uint8_t* storage;
-    /* Set for objects created through the guest ABI (os_internal.h). */
-    char* name;
-    uint32_t guest_refs;
-    uint8_t guest_owned;
-    struct OsQueue* previous;
-    struct OsQueue* next;
 };
 
 struct OsMutex
 {
-    uint32_t id;
+    OsObject object;
     OsTaskHandle owner;
-    /* Set for objects created through the guest ABI (os_internal.h). */
-    char* name;
-    uint32_t guest_refs;
-    uint8_t guest_owned;
-    struct OsMutex* previous;
-    struct OsMutex* next;
 };
 
 struct OsSemaphore
 {
-    uint32_t id;
+    OsObject object;
     uint32_t max_count;
     uint32_t count;
-    /* Set for objects created through the guest ABI (os_internal.h). */
-    char* name;
-    uint32_t guest_refs;
-    uint8_t guest_owned;
-    struct OsSemaphore* previous;
-    struct OsSemaphore* next;
 };
 
 struct OsEventGroup
 {
-    uint32_t id;
+    OsObject object;
     uint32_t bits;
-    /* Set for objects created through the guest ABI (os_internal.h). */
-    char* name;
-    uint32_t guest_refs;
-    uint8_t guest_owned;
-    struct OsEventGroup* previous;
-    struct OsEventGroup* next;
 };
 
 struct OsTimer
 {
-    uint32_t id;
+    OsObject object;
     uint32_t period_ms;
     uint32_t expiry_tick_ms;
     OsTaskHandle target_task;
@@ -233,12 +230,6 @@ struct OsTimer
     /* Counting timers have no target task: they count expirations. */
     uint8_t counting;
     uint32_t expirations;
-    /* Set for objects created through the guest ABI (os_internal.h). */
-    char* name;
-    uint32_t guest_refs;
-    uint8_t guest_owned;
-    struct OsTimer* previous;
-    struct OsTimer* next;
 };
 
 /*
@@ -283,11 +274,9 @@ typedef struct OsState
     OsTaskHandle task_list;
     OsTaskHandle current_task;
     OsTaskHandle last_scheduled_task;
-    OsQueueHandle queue_list;
-    OsMutexHandle mutex_list;
-    OsSemaphoreHandle semaphore_list;
-    OsEventGroupHandle event_group_list;
-    OsTimerHandle timer_list;
+    /* The objects of each kind, OS_OBJECT_QUEUE to OS_OBJECT_TIMER (OS_OBJECTS), and the id the next one gets. */
+    OsObject* objects[OS_OBJECT_TIMER - OS_OBJECT_QUEUE + 1];
+    uint32_t next_id[OS_OBJECT_TIMER - OS_OBJECT_QUEUE + 1];
     /* The tables of imports added, in order (os_import_add); the first is the kernel's own. */
     OsImports* imports;
     /* The file system, once one is mounted (OsFsHooks). */
@@ -307,11 +296,6 @@ typedef struct OsState
     uint64_t tick_ms_extended;
     uint32_t last_time_update_ms;
     uint32_t next_task_id;
-    uint32_t next_queue_id;
-    uint32_t next_mutex_id;
-    uint32_t next_semaphore_id;
-    uint32_t next_event_group_id;
-    uint32_t next_timer_id;
     uint64_t next_wait_sequence;
     uint32_t task_count;
     uint32_t ready_task_count;
@@ -534,30 +518,6 @@ struct HwGuestKept
     uint8_t data[];
 };
 
-typedef struct OsObjectFields
-{
-    char** name;
-    uint32_t* guest_refs;
-    uint8_t* guest_owned;
-} OsObjectFields;
-
-#define OS_OBJECT_FIELDS_OF(object, out) \
-    do { (out)->name = &(object)->name; (out)->guest_refs = &(object)->guest_refs; \
-         (out)->guest_owned = &(object)->guest_owned; } while (0)
-
-#define OS_FIND_NAMED(list_head, type_name)                                         \
-    do {                                                                            \
-        type_name object = NULL;                                                    \
-        for (object = (list_head); object != NULL; object = object->next)           \
-        {                                                                           \
-            if (os_object_name_matches(object->name, name, name_length))            \
-            {                                                                       \
-                return object->id;                                                  \
-            }                                                                       \
-        }                                                                           \
-        return 0U;                                                                  \
-    } while (0)
-
 /* ---- os.c: the kernel's start and the imports programs link to ------------------------------------------- */
 extern const char os_exit_trap[];
 extern OsState g_os;
@@ -600,7 +560,25 @@ void os_set_last_error(OsTaskHandle task, const char* phase, WmResult result, Os
 OsStatus os_wasm_result_to_status(WmResult result);
 
 /* ---- object.c: named objects ----------------------------------------------------------------------------- */
-uint8_t os_object_fields(OsObjectType type, uint32_t id, OsObjectFields* out);
+void os_object_add(OsObjectType kind, OsObject* object);
+void os_object_remove(OsObjectType kind, OsObject* object);
+OsObject* os_object_get(OsObjectType kind, uint32_t id);
+/* Whether a handle a host holds is still an object of its kind (on every call: inline). */
+static inline uint8_t os_object_exists(OsObjectType kind, const void* object)
+{
+    const OsObject* cursor = NULL;
+
+    for (cursor = object != NULL ? OS_OBJECTS(kind) : NULL; cursor != NULL; cursor = cursor->next)
+    {
+        if (cursor == object)
+        {
+            return 1U;
+        }
+    }
+    return 0U;
+}
+void os_object_free(OsObject* object);
+void os_objects_free(OsObjectType kind, void (*free_object)(OsObject* object));
 uint8_t os_object_name_matches(const char* object_name, const char* name, uint32_t name_length);
 OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name);
 
@@ -670,7 +648,6 @@ void os_release_task_mutexes(OsTaskHandle task);
 void os_semaphore_free_all(void);
 
 /* ---- event.c: event groups ------------------------------------------------------------------------------- */
-int os_event_group_is_in_list(OsEventGroupHandle event_group);
 void os_event_group_free_all(void);
 
 /* ---- timer.c: software timers ---------------------------------------------------------------------------- */

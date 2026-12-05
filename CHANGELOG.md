@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Kernel objects share what they have in common** (no change in
+  behavior or in the saved system's format): a queue, mutex, semaphore,
+  event group and timer each start with `OsObject` (id, name, holds, place
+  in its kind's list), the kernel keeps one list and one next id per kind
+  (`OS_OBJECTS`, `OS_NEXT_ID`), and adding, removing, finding, checking
+  and freeing objects are written once in `object.c` instead of five
+  times; naming and holding them needs no switch over kinds. 506 lines
+  less; Xtensa 861 bytes smaller, Cortex-M4 552; the same RAM and speed.
+
 - **A file for each kind of object** (code moved word for word, no change
   in behavior; Xtensa 46 bytes smaller): `sync.c` (2260 lines) is now
   `queue.c`, `mutex.c`, `semaphore.c`, `event.c` (event groups),

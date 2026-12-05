@@ -2,10 +2,6 @@
 #include "os_kernel.h"
 
 static OsSemaphoreHandle os_semaphore_allocate(void);
-static void os_semaphore_free(OsSemaphoreHandle semaphore);
-static void os_semaphore_list_insert(OsSemaphoreHandle semaphore);
-static void os_semaphore_list_remove(OsSemaphoreHandle semaphore);
-static int os_semaphore_is_in_list(OsSemaphoreHandle semaphore);
 
 OsStatus os_semaphore_create(
     OsSemaphoreHandle* out_semaphore,
@@ -35,11 +31,9 @@ OsStatus os_semaphore_create(
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
-
-    semaphore->id = g_os.next_semaphore_id++;
     semaphore->max_count = max_count;
     semaphore->count = initial_count;
-    os_semaphore_list_insert(semaphore);
+    os_object_add(OS_OBJECT_SEMAPHORE, &semaphore->object);
     *out_semaphore = semaphore;
     return OS_STATUS_OK;
 }
@@ -48,7 +42,7 @@ void os_semaphore_delete(OsSemaphoreHandle semaphore)
 {
     OsTaskHandle task = NULL;
 
-    if (semaphore == NULL || !os_semaphore_is_in_list(semaphore))
+    if (!os_object_exists(OS_OBJECT_SEMAPHORE, semaphore))
     {
         return;
     }
@@ -62,42 +56,25 @@ void os_semaphore_delete(OsSemaphoreHandle semaphore)
         }
     }
 
-    os_semaphore_list_remove(semaphore);
-    os_semaphore_free(semaphore);
+    os_object_remove(OS_OBJECT_SEMAPHORE, &semaphore->object);
+    os_object_free(&semaphore->object);
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
 }
 
 uint32_t os_semaphore_get_id(OsSemaphoreHandle semaphore)
 {
-    if (semaphore == NULL || !os_semaphore_is_in_list(semaphore))
+    if (!os_object_exists(OS_OBJECT_SEMAPHORE, semaphore))
     {
         return 0U;
     }
 
-    return semaphore->id;
+    return semaphore->object.id;
 }
 
 OsSemaphoreHandle os_semaphore_find_by_id(uint32_t semaphore_id)
 {
-    OsSemaphoreHandle semaphore = NULL;
-
-    if (semaphore_id == 0U)
-    {
-        return NULL;
-    }
-
-    for (semaphore = g_os.semaphore_list;
-         semaphore != NULL;
-         semaphore = semaphore->next)
-    {
-        if (semaphore->id == semaphore_id)
-        {
-            return semaphore;
-        }
-    }
-
-    return NULL;
+    return (OsSemaphoreHandle)os_object_get(OS_OBJECT_SEMAPHORE, semaphore_id);
 }
 
 OsStatus os_semaphore_take(OsSemaphoreHandle semaphore, uint32_t timeout_ms)
@@ -110,7 +87,7 @@ OsStatus os_semaphore_take(OsSemaphoreHandle semaphore, uint32_t timeout_ms)
         return OS_STATUS_INVALID_ARGUMENT;
     }
 
-    if (!os_semaphore_is_in_list(semaphore))
+    if (!os_object_exists(OS_OBJECT_SEMAPHORE, semaphore))
     {
         return OS_STATUS_SEMAPHORE_NOT_FOUND;
     }
@@ -162,7 +139,7 @@ OsStatus os_semaphore_give(OsSemaphoreHandle semaphore)
         return OS_STATUS_INVALID_ARGUMENT;
     }
 
-    if (!os_semaphore_is_in_list(semaphore))
+    if (!os_object_exists(OS_OBJECT_SEMAPHORE, semaphore))
     {
         return OS_STATUS_SEMAPHORE_NOT_FOUND;
     }
@@ -188,7 +165,7 @@ OsStatus os_semaphore_give(OsSemaphoreHandle semaphore)
 
 uint32_t os_semaphore_get_count(OsSemaphoreHandle semaphore)
 {
-    if (semaphore == NULL || !os_semaphore_is_in_list(semaphore))
+    if (!os_object_exists(OS_OBJECT_SEMAPHORE, semaphore))
     {
         return 0U;
     }
@@ -198,7 +175,7 @@ uint32_t os_semaphore_get_count(OsSemaphoreHandle semaphore)
 
 uint32_t os_semaphore_get_max_count(OsSemaphoreHandle semaphore)
 {
-    if (semaphore == NULL || !os_semaphore_is_in_list(semaphore))
+    if (!os_object_exists(OS_OBJECT_SEMAPHORE, semaphore))
     {
         return 0U;
     }
@@ -211,95 +188,9 @@ static OsSemaphoreHandle os_semaphore_allocate(void)
     return (OsSemaphoreHandle)calloc(1U, sizeof(struct OsSemaphore));
 }
 
-static void os_semaphore_free(OsSemaphoreHandle semaphore)
-{
-    if (semaphore != NULL)
-    {
-        free(semaphore->name);
-    }
-    free(semaphore);
-}
-
-static void os_semaphore_list_insert(OsSemaphoreHandle semaphore)
-{
-    OsSemaphoreHandle cursor = NULL;
-
-    if (semaphore == NULL)
-    {
-        return;
-    }
-
-    semaphore->previous = NULL;
-    semaphore->next = NULL;
-
-    if (g_os.semaphore_list == NULL)
-    {
-        g_os.semaphore_list = semaphore;
-        return;
-    }
-
-    for (cursor = g_os.semaphore_list;
-         cursor->next != NULL;
-         cursor = cursor->next)
-    {
-    }
-
-    cursor->next = semaphore;
-    semaphore->previous = cursor;
-}
-
-static void os_semaphore_list_remove(OsSemaphoreHandle semaphore)
-{
-    if (semaphore == NULL)
-    {
-        return;
-    }
-
-    if (semaphore->previous != NULL)
-    {
-        semaphore->previous->next = semaphore->next;
-    }
-    else if (g_os.semaphore_list == semaphore)
-    {
-        g_os.semaphore_list = semaphore->next;
-    }
-
-    if (semaphore->next != NULL)
-    {
-        semaphore->next->previous = semaphore->previous;
-    }
-
-    semaphore->previous = NULL;
-    semaphore->next = NULL;
-}
-
-static int os_semaphore_is_in_list(OsSemaphoreHandle semaphore)
-{
-    OsSemaphoreHandle cursor = NULL;
-
-    for (cursor = g_os.semaphore_list; cursor != NULL; cursor = cursor->next)
-    {
-        if (cursor == semaphore)
-        {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
 void os_semaphore_free_all(void)
 {
-    OsSemaphoreHandle semaphore = g_os.semaphore_list;
-
-    while (semaphore != NULL)
-    {
-        OsSemaphoreHandle next = semaphore->next;
-        os_semaphore_free(semaphore);
-        semaphore = next;
-    }
-
-    g_os.semaphore_list = NULL;
+    os_objects_free(OS_OBJECT_SEMAPHORE, os_object_free);
 }
 
 OsStatus os_semaphore_set_name(OsSemaphoreHandle semaphore, const char* name)

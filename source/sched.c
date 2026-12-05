@@ -157,7 +157,7 @@ uint32_t os_get_next_wakeup_ms(void)
         }
     }
 
-    for (timer = g_os.timer_list; timer != NULL; timer = timer->next)
+    for (OS_EACH(timer, OS_OBJECT_TIMER))
     {
         uint32_t remaining_ms = 0U;
 
@@ -590,7 +590,7 @@ static void os_update_waiting_tasks(void)
             {
                 uint32_t bits = 0U;
                 if (task->wait_object.event_group != NULL &&
-                    os_event_group_is_in_list(task->wait_object.event_group))
+                    os_object_exists(OS_OBJECT_EVENT_GROUP, task->wait_object.event_group))
                 {
                     bits = task->wait_object.event_group->bits;
                 }

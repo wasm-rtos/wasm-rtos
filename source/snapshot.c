@@ -36,7 +36,7 @@ uint8_t os_task_snapshot_is_busy(OsTaskHandle task)
         return 1U;
     }
 
-    for (timer = g_os.timer_list; timer != NULL; timer = timer->next)
+    for (OS_EACH(timer, OS_OBJECT_TIMER))
     {
         if (timer->target_task == task)
         {

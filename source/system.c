@@ -458,11 +458,24 @@ static uint32_t os_system_module_hash(const uint8_t* bytes, uint32_t size)
     return hash;
 }
 
-static void os_system_put_fields(OsSystemStream* stream, const char* name, uint32_t guest_refs, uint8_t guest_owned)
+/* What every object has besides its id: its name and the holds programs have on it. */
+static void os_system_put_named(OsSystemStream* stream, const OsObject* object)
 {
-    os_system_put_text(stream, name);
-    os_system_put32(stream, guest_refs);
-    os_system_put32(stream, guest_owned);
+    os_system_put_text(stream, object->name);
+    os_system_put32(stream, object->guest_refs);
+    os_system_put32(stream, object->guest_owned);
+}
+
+static uint32_t os_system_count(OsObjectType kind)
+{
+    const OsObject* object = NULL;
+    uint32_t count = 0U;
+
+    for (object = OS_OBJECTS(kind); object != NULL; object = object->next)
+    {
+        ++count;
+    }
+    return count;
 }
 
 static uint32_t os_system_task_id(OsTaskHandle task)
@@ -472,70 +485,54 @@ static uint32_t os_system_task_id(OsTaskHandle task)
 
 static void os_system_save_objects(OsSystemStream* stream)
 {
-    uint32_t count = 0U;
     OsQueueHandle queue = NULL;
     OsMutexHandle mutex = NULL;
     OsSemaphoreHandle semaphore = NULL;
     OsEventGroupHandle event_group = NULL;
     OsTimerHandle timer = NULL;
 
-    for (count = 0U, queue = g_os.queue_list; queue != NULL; queue = queue->next, ++count)
+    os_system_put32(stream, os_system_count(OS_OBJECT_QUEUE));
+    for (OS_EACH(queue, OS_OBJECT_QUEUE))
     {
-    }
-    os_system_put32(stream, count);
-    for (queue = g_os.queue_list; queue != NULL; queue = queue->next)
-    {
-        os_system_put32(stream, queue->id);
+        os_system_put32(stream, queue->object.id);
         os_system_put32(stream, queue->item_size);
         os_system_put32(stream, queue->item_count);
         os_system_put32(stream, queue->count);
         os_system_put32(stream, queue->head);
         os_system_put32(stream, queue->tail);
-        os_system_put_fields(stream, queue->name, queue->guest_refs, queue->guest_owned);
+        os_system_put_named(stream, &queue->object);
         os_system_put(stream, queue->storage, queue->item_size * queue->item_count);
     }
 
-    for (count = 0U, mutex = g_os.mutex_list; mutex != NULL; mutex = mutex->next, ++count)
+    os_system_put32(stream, os_system_count(OS_OBJECT_MUTEX));
+    for (OS_EACH(mutex, OS_OBJECT_MUTEX))
     {
-    }
-    os_system_put32(stream, count);
-    for (mutex = g_os.mutex_list; mutex != NULL; mutex = mutex->next)
-    {
-        os_system_put32(stream, mutex->id);
+        os_system_put32(stream, mutex->object.id);
         os_system_put32(stream, os_system_task_id(mutex->owner));
-        os_system_put_fields(stream, mutex->name, mutex->guest_refs, mutex->guest_owned);
+        os_system_put_named(stream, &mutex->object);
     }
 
-    for (count = 0U, semaphore = g_os.semaphore_list; semaphore != NULL; semaphore = semaphore->next, ++count)
+    os_system_put32(stream, os_system_count(OS_OBJECT_SEMAPHORE));
+    for (OS_EACH(semaphore, OS_OBJECT_SEMAPHORE))
     {
-    }
-    os_system_put32(stream, count);
-    for (semaphore = g_os.semaphore_list; semaphore != NULL; semaphore = semaphore->next)
-    {
-        os_system_put32(stream, semaphore->id);
+        os_system_put32(stream, semaphore->object.id);
         os_system_put32(stream, semaphore->max_count);
         os_system_put32(stream, semaphore->count);
-        os_system_put_fields(stream, semaphore->name, semaphore->guest_refs, semaphore->guest_owned);
+        os_system_put_named(stream, &semaphore->object);
     }
 
-    for (count = 0U, event_group = g_os.event_group_list; event_group != NULL; event_group = event_group->next, ++count)
+    os_system_put32(stream, os_system_count(OS_OBJECT_EVENT_GROUP));
+    for (OS_EACH(event_group, OS_OBJECT_EVENT_GROUP))
     {
-    }
-    os_system_put32(stream, count);
-    for (event_group = g_os.event_group_list; event_group != NULL; event_group = event_group->next)
-    {
-        os_system_put32(stream, event_group->id);
+        os_system_put32(stream, event_group->object.id);
         os_system_put32(stream, event_group->bits);
-        os_system_put_fields(stream, event_group->name, event_group->guest_refs, event_group->guest_owned);
+        os_system_put_named(stream, &event_group->object);
     }
 
-    for (count = 0U, timer = g_os.timer_list; timer != NULL; timer = timer->next, ++count)
+    os_system_put32(stream, os_system_count(OS_OBJECT_TIMER));
+    for (OS_EACH(timer, OS_OBJECT_TIMER))
     {
-    }
-    os_system_put32(stream, count);
-    for (timer = g_os.timer_list; timer != NULL; timer = timer->next)
-    {
-        os_system_put32(stream, timer->id);
+        os_system_put32(stream, timer->object.id);
         os_system_put32(stream, timer->period_ms);
         os_system_put32(stream, timer->expiry_tick_ms);
         /* A timer whose task is gone is deleted at the next time event: it saves with none. */
@@ -546,7 +543,7 @@ static void os_system_save_objects(OsSystemStream* stream)
         os_system_put32(stream, timer->active);
         os_system_put32(stream, timer->counting);
         os_system_put32(stream, timer->expirations);
-        os_system_put_fields(stream, timer->name, timer->guest_refs, timer->guest_owned);
+        os_system_put_named(stream, &timer->object);
     }
 }
 
@@ -565,13 +562,13 @@ static uint32_t os_system_wait_object_id(OsTaskHandle task)
     {
         case OS_TASK_WAIT_QUEUE_SEND:
         case OS_TASK_WAIT_QUEUE_RECEIVE:
-            return task->wait_object.queue != NULL ? task->wait_object.queue->id : 0U;
+            return task->wait_object.queue != NULL ? task->wait_object.queue->object.id : 0U;
         case OS_TASK_WAIT_MUTEX:
-            return task->wait_object.mutex != NULL ? task->wait_object.mutex->id : 0U;
+            return task->wait_object.mutex != NULL ? task->wait_object.mutex->object.id : 0U;
         case OS_TASK_WAIT_SEMAPHORE:
-            return task->wait_object.semaphore != NULL ? task->wait_object.semaphore->id : 0U;
+            return task->wait_object.semaphore != NULL ? task->wait_object.semaphore->object.id : 0U;
         case OS_TASK_WAIT_EVENT_GROUP:
-            return task->wait_object.event_group != NULL ? task->wait_object.event_group->id : 0U;
+            return task->wait_object.event_group != NULL ? task->wait_object.event_group->object.id : 0U;
         default:
             return 0U;
     }
@@ -849,11 +846,11 @@ OsStatus os_system_save(OsSnapshotWrite write, void* context)
     os_system_put32(&stream, g_os.tick_ms);
     os_system_put64(&stream, g_os.tick_ms_extended);
     os_system_put32(&stream, g_os.next_task_id);
-    os_system_put32(&stream, g_os.next_queue_id);
-    os_system_put32(&stream, g_os.next_mutex_id);
-    os_system_put32(&stream, g_os.next_semaphore_id);
-    os_system_put32(&stream, g_os.next_event_group_id);
-    os_system_put32(&stream, g_os.next_timer_id);
+    os_system_put32(&stream, OS_NEXT_ID(OS_OBJECT_QUEUE));
+    os_system_put32(&stream, OS_NEXT_ID(OS_OBJECT_MUTEX));
+    os_system_put32(&stream, OS_NEXT_ID(OS_OBJECT_SEMAPHORE));
+    os_system_put32(&stream, OS_NEXT_ID(OS_OBJECT_EVENT_GROUP));
+    os_system_put32(&stream, OS_NEXT_ID(OS_OBJECT_TIMER));
     os_system_put64(&stream, g_os.next_wait_sequence);
     os_system_put32(&stream, os_system_task_id(g_os.last_scheduled_task));
 
@@ -903,28 +900,41 @@ static uint8_t os_system_id_ok(uint32_t id, uint32_t next_id)
     return id != 0U && id < next_id ? 1U : 0U;
 }
 
-static void os_system_get_fields(OsSystemStream* stream, char** name, uint32_t* guest_refs, uint8_t* guest_owned)
+static void os_system_get_named(OsSystemStream* stream, OsObject* object)
 {
-    *name = os_system_get_text(stream);
-    *guest_refs = os_system_get32(stream);
-    *guest_owned = (uint8_t)os_system_get_max(stream, 1U);
+    object->name = os_system_get_text(stream);
+    object->guest_refs = os_system_get32(stream);
+    object->guest_owned = (uint8_t)os_system_get_max(stream, 1U);
 }
 
-/* Append to the end of a list kept by its head, as the kernel's own inserts do. */
+/* Append a task to the end of the list, as the kernel's own inserts do. */
 #define OS_SYSTEM_APPEND(head, tail, object) \
     do { (object)->previous = (tail); (object)->next = NULL; \
          if ((tail) != NULL) { (tail)->next = (object); } else { (head) = (object); } \
          (tail) = (object); } while (0)
 
+/* Last of its kind, after tail, as the kernel's own inserts put it. */
+static void os_system_append(OsObjectType kind, OsObject** tail, OsObject* object)
+{
+    object->previous = *tail;
+    object->next = NULL;
+    if (*tail != NULL)
+    {
+        (*tail)->next = object;
+    }
+    else
+    {
+        OS_OBJECTS(kind) = object;
+    }
+    *tail = object;
+}
+
 static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* links)
 {
     uint32_t count = 0U;
     uint32_t index = 0U;
-    OsQueueHandle queue_tail = NULL;
-    OsMutexHandle mutex_tail = NULL;
-    OsSemaphoreHandle semaphore_tail = NULL;
-    OsEventGroupHandle event_group_tail = NULL;
-    OsTimerHandle timer_tail = NULL;
+    /* The last object of the kind being read. */
+    OsObject* tail = NULL;
 
     count = os_system_get32(stream);
     for (index = 0U; index < count && os_system_ok(stream); ++index)
@@ -936,19 +946,19 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
             os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
             return;
         }
-        OS_SYSTEM_APPEND(g_os.queue_list, queue_tail, queue);
-        queue->id = os_system_get32(stream);
+        os_system_append(OS_OBJECT_QUEUE, &tail, &queue->object);
+        queue->object.id = os_system_get32(stream);
         queue->item_size = os_system_get32(stream);
         queue->item_count = os_system_get32(stream);
         queue->count = os_system_get32(stream);
         queue->head = os_system_get32(stream);
         queue->tail = os_system_get32(stream);
-        os_system_get_fields(stream, &queue->name, &queue->guest_refs, &queue->guest_owned);
+        os_system_get_named(stream, &queue->object);
         if (!os_system_ok(stream))
         {
             return;
         }
-        if (!os_system_id_ok(queue->id, g_os.next_queue_id) || os_queue_find_by_id(queue->id) != queue ||
+        if (!os_system_id_ok(queue->object.id, OS_NEXT_ID(OS_OBJECT_QUEUE)) || os_queue_find_by_id(queue->object.id) != queue ||
             queue->item_size == 0U || queue->item_count == 0U ||
             queue->item_count > OS_SYSTEM_BYTES_MAX / queue->item_size || queue->count > queue->item_count ||
             queue->head >= queue->item_count || queue->tail >= queue->item_count)
@@ -966,6 +976,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         os_system_get(stream, queue->storage, bytes);
     }
 
+    tail = NULL;
     count = os_system_get32(stream);
     if (os_system_ok(stream) && count > 0U)
     {
@@ -985,17 +996,18 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
             os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
             return;
         }
-        OS_SYSTEM_APPEND(g_os.mutex_list, mutex_tail, mutex);
-        mutex->id = os_system_get32(stream);
+        os_system_append(OS_OBJECT_MUTEX, &tail, &mutex->object);
+        mutex->object.id = os_system_get32(stream);
         links->mutex_owners[index] = os_system_get32(stream);
-        os_system_get_fields(stream, &mutex->name, &mutex->guest_refs, &mutex->guest_owned);
+        os_system_get_named(stream, &mutex->object);
         if (os_system_ok(stream) &&
-            (!os_system_id_ok(mutex->id, g_os.next_mutex_id) || os_mutex_find_by_id(mutex->id) != mutex))
+            (!os_system_id_ok(mutex->object.id, OS_NEXT_ID(OS_OBJECT_MUTEX)) || os_mutex_find_by_id(mutex->object.id) != mutex))
         {
             os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
         }
     }
 
+    tail = NULL;
     count = os_system_get32(stream);
     for (index = 0U; index < count && os_system_ok(stream); ++index)
     {
@@ -1005,20 +1017,21 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
             os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
             return;
         }
-        OS_SYSTEM_APPEND(g_os.semaphore_list, semaphore_tail, semaphore);
-        semaphore->id = os_system_get32(stream);
+        os_system_append(OS_OBJECT_SEMAPHORE, &tail, &semaphore->object);
+        semaphore->object.id = os_system_get32(stream);
         semaphore->max_count = os_system_get32(stream);
         semaphore->count = os_system_get32(stream);
-        os_system_get_fields(stream, &semaphore->name, &semaphore->guest_refs, &semaphore->guest_owned);
+        os_system_get_named(stream, &semaphore->object);
         if (os_system_ok(stream) &&
-            (!os_system_id_ok(semaphore->id, g_os.next_semaphore_id) ||
-             os_semaphore_find_by_id(semaphore->id) != semaphore || semaphore->max_count == 0U ||
+            (!os_system_id_ok(semaphore->object.id, OS_NEXT_ID(OS_OBJECT_SEMAPHORE)) ||
+             os_semaphore_find_by_id(semaphore->object.id) != semaphore || semaphore->max_count == 0U ||
              semaphore->count > semaphore->max_count))
         {
             os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
         }
     }
 
+    tail = NULL;
     count = os_system_get32(stream);
     for (index = 0U; index < count && os_system_ok(stream); ++index)
     {
@@ -1028,18 +1041,19 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
             os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
             return;
         }
-        OS_SYSTEM_APPEND(g_os.event_group_list, event_group_tail, event_group);
-        event_group->id = os_system_get32(stream);
+        os_system_append(OS_OBJECT_EVENT_GROUP, &tail, &event_group->object);
+        event_group->object.id = os_system_get32(stream);
         event_group->bits = os_system_get32(stream);
-        os_system_get_fields(stream, &event_group->name, &event_group->guest_refs, &event_group->guest_owned);
+        os_system_get_named(stream, &event_group->object);
         if (os_system_ok(stream) &&
-            (!os_system_id_ok(event_group->id, g_os.next_event_group_id) ||
-             os_event_group_find_by_id(event_group->id) != event_group))
+            (!os_system_id_ok(event_group->object.id, OS_NEXT_ID(OS_OBJECT_EVENT_GROUP)) ||
+             os_event_group_find_by_id(event_group->object.id) != event_group))
         {
             os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
         }
     }
 
+    tail = NULL;
     count = os_system_get32(stream);
     if (os_system_ok(stream) && count > 0U)
     {
@@ -1059,9 +1073,9 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
             os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
             return;
         }
-        OS_SYSTEM_APPEND(g_os.timer_list, timer_tail, timer);
+        os_system_append(OS_OBJECT_TIMER, &tail, &timer->object);
         ++g_os.timer_count;
-        timer->id = os_system_get32(stream);
+        timer->object.id = os_system_get32(stream);
         timer->period_ms = os_system_get32(stream);
         timer->expiry_tick_ms = os_system_get32(stream);
         links->timer_targets[index] = os_system_get32(stream);
@@ -1071,9 +1085,9 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         timer->active = (uint8_t)os_system_get_max(stream, 1U);
         timer->counting = (uint8_t)os_system_get_max(stream, 1U);
         timer->expirations = os_system_get32(stream);
-        os_system_get_fields(stream, &timer->name, &timer->guest_refs, &timer->guest_owned);
+        os_system_get_named(stream, &timer->object);
         if (os_system_ok(stream) &&
-            (!os_system_id_ok(timer->id, g_os.next_timer_id) || os_timer_find_by_id(timer->id) != timer ||
+            (!os_system_id_ok(timer->object.id, OS_NEXT_ID(OS_OBJECT_TIMER)) || os_timer_find_by_id(timer->object.id) != timer ||
              timer->period_ms == 0U || timer->period_ms > (uint32_t)INT32_MAX))
         {
             os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
@@ -1614,11 +1628,11 @@ static void os_system_clear(OsSystemStream* stream, uint32_t tick_ms, uint64_t t
     os_event_group_free_all();
     os_timer_free_all();
     g_os.next_task_id = 1U;
-    g_os.next_queue_id = 1U;
-    g_os.next_mutex_id = 1U;
-    g_os.next_semaphore_id = 1U;
-    g_os.next_event_group_id = 1U;
-    g_os.next_timer_id = 1U;
+    OS_NEXT_ID(OS_OBJECT_QUEUE) = 1U;
+    OS_NEXT_ID(OS_OBJECT_MUTEX) = 1U;
+    OS_NEXT_ID(OS_OBJECT_SEMAPHORE) = 1U;
+    OS_NEXT_ID(OS_OBJECT_EVENT_GROUP) = 1U;
+    OS_NEXT_ID(OS_OBJECT_TIMER) = 1U;
     g_os.next_wait_sequence = 1U;
     g_os.timer_count = 0U;
     g_os.tick_ms = tick_ms;
@@ -1629,11 +1643,11 @@ static void os_system_clear(OsSystemStream* stream, uint32_t tick_ms, uint64_t t
 /* Mutex owners, timer targets and the task scheduled last, by id now that every task is there. */
 static void os_system_link(OsSystemStream* stream, const OsSystemLinks* links)
 {
-    OsMutexHandle mutex = g_os.mutex_list;
-    OsTimerHandle timer = g_os.timer_list;
+    OsMutexHandle mutex = (OsMutexHandle)OS_OBJECTS(OS_OBJECT_MUTEX);
+    OsTimerHandle timer = (OsTimerHandle)OS_OBJECTS(OS_OBJECT_TIMER);
     uint32_t index = 0U;
 
-    for (index = 0U; mutex != NULL && index < links->mutex_count; ++index, mutex = mutex->next)
+    for (index = 0U; mutex != NULL && index < links->mutex_count; ++index, mutex = (OsMutexHandle)mutex->object.next)
     {
         mutex->owner = links->mutex_owners[index] != 0U ? os_task_find_by_id(links->mutex_owners[index]) : NULL;
         if (links->mutex_owners[index] != 0U && mutex->owner == NULL)
@@ -1641,7 +1655,7 @@ static void os_system_link(OsSystemStream* stream, const OsSystemLinks* links)
             os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
         }
     }
-    for (index = 0U; timer != NULL && index < links->timer_count; ++index, timer = timer->next)
+    for (index = 0U; timer != NULL && index < links->timer_count; ++index, timer = (OsTimerHandle)timer->object.next)
     {
         timer->target_task = links->timer_targets[index] != 0U ? os_task_find_by_id(links->timer_targets[index]) : NULL;
         if (links->timer_targets[index] != 0U && timer->target_task == NULL)
@@ -1687,9 +1701,9 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
         return OS_STATUS_ERROR;
     }
     /* Into a kernel started afresh: the stream's ids would meet the ones made since. */
-    if (g_os.task_list != NULL || g_os.queue_list != NULL || g_os.mutex_list != NULL ||
-        g_os.semaphore_list != NULL || g_os.event_group_list != NULL || g_os.timer_list != NULL ||
-        g_os.current_task != NULL)
+    if (g_os.task_list != NULL || g_os.current_task != NULL || OS_OBJECTS(OS_OBJECT_QUEUE) != NULL ||
+        OS_OBJECTS(OS_OBJECT_MUTEX) != NULL || OS_OBJECTS(OS_OBJECT_SEMAPHORE) != NULL ||
+        OS_OBJECTS(OS_OBJECT_EVENT_GROUP) != NULL || OS_OBJECTS(OS_OBJECT_TIMER) != NULL)
     {
         return OS_STATUS_BUSY;
     }
@@ -1710,11 +1724,11 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
     g_os.tick_ms = os_system_get32(&stream);
     g_os.tick_ms_extended = os_system_get64(&stream);
     g_os.next_task_id = os_system_get32(&stream);
-    g_os.next_queue_id = os_system_get32(&stream);
-    g_os.next_mutex_id = os_system_get32(&stream);
-    g_os.next_semaphore_id = os_system_get32(&stream);
-    g_os.next_event_group_id = os_system_get32(&stream);
-    g_os.next_timer_id = os_system_get32(&stream);
+    OS_NEXT_ID(OS_OBJECT_QUEUE) = os_system_get32(&stream);
+    OS_NEXT_ID(OS_OBJECT_MUTEX) = os_system_get32(&stream);
+    OS_NEXT_ID(OS_OBJECT_SEMAPHORE) = os_system_get32(&stream);
+    OS_NEXT_ID(OS_OBJECT_EVENT_GROUP) = os_system_get32(&stream);
+    OS_NEXT_ID(OS_OBJECT_TIMER) = os_system_get32(&stream);
     g_os.next_wait_sequence = os_system_get64(&stream);
     links.last_scheduled_id = os_system_get32(&stream);
 
