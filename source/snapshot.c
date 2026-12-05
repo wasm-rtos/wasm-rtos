@@ -22,6 +22,31 @@ static OsStatus os_snapshot_stream_status(const OsSnapshotStream* stream, WmResu
     return result == os_snapshot_stream_failed ? stream->status : os_wasm_snapshot_result_to_status(result);
 }
 
+uint8_t os_task_snapshot_is_busy(OsTaskHandle task)
+{
+    OsTimerHandle timer = NULL;
+
+    if (task == NULL)
+    {
+        return 0U;
+    }
+
+    if (task->state == OS_TASK_WAITING || task->wait_type != OS_TASK_WAIT_NONE)
+    {
+        return 1U;
+    }
+
+    for (timer = g_os.timer_list; timer != NULL; timer = timer->next)
+    {
+        if (timer->target_task == task)
+        {
+            return 1U;
+        }
+    }
+
+    return 0U;
+}
+
 /* Whether a task's runtime may be saved to or loaded from a snapshot now. */
 static OsStatus os_task_check_snapshot(OsTaskHandle task)
 {
@@ -284,40 +309,6 @@ void os_tasks_end_on_slots(uint32_t first, uint32_t count, const char* error)
         os_set_task_dead(task);
     }
     os_recalculate_task_counters();
-}
-
-OsStatus os_output_port_set(const OsOutputPort* port)
-{
-    if (port == NULL)
-    {
-        memset(&g_os.output_port, 0, sizeof(g_os.output_port));
-        return OS_STATUS_OK;
-    }
-    if (port->write == NULL)
-    {
-        return OS_STATUS_INVALID_ARGUMENT;
-    }
-    g_os.output_port = *port;
-    return OS_STATUS_OK;
-}
-
-void os_output_write(uint32_t fd, const void* data, uint32_t size)
-{
-    if (size == 0U)
-    {
-        return;
-    }
-    if (g_os.output_port.write != NULL)
-    {
-        uint32_t task_id = g_os.current_task != NULL ? g_os.current_task->id : 0U;
-        g_os.output_port.write(g_os.output_port.context, task_id, fd, data, size);
-        return;
-    }
-    {
-        FILE* stream = fd == 2U ? stderr : stdout;
-        fwrite(data, 1U, size, stream);
-        fflush(stream);
-    }
 }
 
 uint8_t os_task_is_swapped(OsTaskHandle task)

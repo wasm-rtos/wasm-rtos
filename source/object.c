@@ -130,3 +130,31 @@ void os_object_release(OsObjectType type, uint32_t id)
         default: break;
     }
 }
+
+OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name)
+{
+    OsObjectFields fields;
+    size_t length = name != NULL ? strlen(name) : 0U;
+    char* copy = NULL;
+
+    if (id == 0U || !os_object_fields(type, id, &fields))
+    {
+        return OS_STATUS_INVALID_ARGUMENT;
+    }
+    if (length > 0U)
+    {
+        if (os_object_find_by_name(type, name, (uint32_t)length) != 0U)
+        {
+            return OS_STATUS_BUSY;
+        }
+        copy = (char*)malloc(length + 1U);
+        if (copy == NULL)
+        {
+            return OS_STATUS_OUT_OF_MEMORY;
+        }
+        memcpy(copy, name, length + 1U);
+    }
+    free(*fields.name);
+    *fields.name = copy;
+    return OS_STATUS_OK;
+}

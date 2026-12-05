@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **A file for each kind of object** (code moved word for word, no change
+  in behavior; Xtensa 46 bytes smaller): `sync.c` (2260 lines) is now
+  `queue.c`, `mutex.c`, `semaphore.c`, `event.c` (event groups),
+  `notify.c` (task notifications) and `timer.c`, each with its API and its
+  own helpers; choosing the waiter to wake (`os_select_waiter`) moved to
+  `sched.c`, naming an object (`os_object_set_name`) to `object.c`.
+  `process.c` holds what `os_processes_add` adds — spawning programs at
+  run time, waiting for and killing children, reclaiming them; `task.c`
+  keeps tasks and how they end, `os_task_initialize` shared with it.
+  Functions that lay in another topic's file moved to their own: programs'
+  output (`os_output_port_set`) from `snapshot.c` to `os.c`, beside WASI;
+  `os_task_snapshot_is_busy` to `snapshot.c`; `os_request_preempt` to
+  `sched.c`; the task counts to `task.c`, the timer count to `timer.c`.
+  The tar file system (`os_fs_tar_driver`) left `fs.c` for `tar.c`.
+
 - **Three folders, by who includes what**, as in the interpreter and the
   devices: `include/wasm-rtos/` is what firmware includes
   (`#include "wasm-rtos/os.h"`, `wasm-rtos/fs.h`); `source/` is the

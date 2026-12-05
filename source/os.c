@@ -2,7 +2,8 @@
  * The kernel's start and shutdown, and the imports programs link to: host
  * functions made once and shared, the host's import tables (os_import_add)
  * and loaders (os_loader_add), WASI without files (the interpreter's,
- * wm_wasi.h, on kernel time), and resolving a program's imports by them.
+ * wm_wasi.h, on kernel time) with programs' output (os_output_port_set),
+ * and resolving a program's imports by them.
  */
 #include "os_kernel.h"
 #include "wm_heap.h"
@@ -281,6 +282,40 @@ static void os_wasi_yield(void* context, WmRuntime* runtime)
     (void)context;
     (void)runtime;
     (void)os_task_yield();
+}
+
+OsStatus os_output_port_set(const OsOutputPort* port)
+{
+    if (port == NULL)
+    {
+        memset(&g_os.output_port, 0, sizeof(g_os.output_port));
+        return OS_STATUS_OK;
+    }
+    if (port->write == NULL)
+    {
+        return OS_STATUS_INVALID_ARGUMENT;
+    }
+    g_os.output_port = *port;
+    return OS_STATUS_OK;
+}
+
+void os_output_write(uint32_t fd, const void* data, uint32_t size)
+{
+    if (size == 0U)
+    {
+        return;
+    }
+    if (g_os.output_port.write != NULL)
+    {
+        uint32_t task_id = g_os.current_task != NULL ? g_os.current_task->id : 0U;
+        g_os.output_port.write(g_os.output_port.context, task_id, fd, data, size);
+        return;
+    }
+    {
+        FILE* stream = fd == 2U ? stderr : stdout;
+        fwrite(data, 1U, size, stream);
+        fflush(stream);
+    }
 }
 
 /* fd 1 and 2 go to the output port with the writer's task id; files are read only. */

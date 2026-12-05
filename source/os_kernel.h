@@ -6,10 +6,11 @@
  * declarations at the end are grouped by them, docs/architecture.md maps
  * them all): os.c (start and imports), load.c (a task's program),
  * memory.c (a task's memory), error.c (errors), object.c (named objects),
- * task.c (tasks and processes), sched.c (clock, waits, scheduler), sync.c
- * (queues, mutexes, semaphores, event groups, notifications, timers),
- * snapshot.c (snapshots and swap) and system.c (the whole system saved and
- * restored). Not for drivers or the ABI layer: they use os_internal.h.
+ * task.c (tasks), process.c (processes), sched.c (clock, waits,
+ * scheduler), queue.c, mutex.c, semaphore.c, event.c (event groups),
+ * notify.c (task notifications), timer.c (software timers), snapshot.c
+ * (snapshots and swap) and system.c (the whole system saved and restored).
+ * Not for drivers or the ABI layer: they use os_internal.h.
  */
 
 #include "../include/wasm-rtos/os.h"
@@ -601,14 +602,27 @@ OsStatus os_wasm_result_to_status(WmResult result);
 /* ---- object.c: named objects ----------------------------------------------------------------------------- */
 uint8_t os_object_fields(OsObjectType type, uint32_t id, OsObjectFields* out);
 uint8_t os_object_name_matches(const char* object_name, const char* name, uint32_t name_length);
+OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name);
 
-/* ---- task.c: tasks and processes ------------------------------------------------------------------------- */
+/* ---- task.c: tasks --------------------------------------------------------------------------------------- */
+/* A task made from a module's bytes; takes process (a spawned task's, else NULL) on every path. */
+OsStatus os_task_initialize(
+    OsTaskHandle* out_task,
+    uint8_t* wasm_bytes,
+    uint32_t wasm_size,
+    const char* entry_function_name,
+    OsValue* entry_args,
+    uint32_t entry_arg_count,
+    const char* task_name,
+    uint32_t stack_size,
+    uint32_t priority,
+    OsProcess* process
+);
 uint32_t os_task_stack_bytes(OsTaskHandle task);
 uint32_t os_task_stack_peak(OsTaskHandle task);
 void os_task_free(OsTaskHandle task);
 int os_task_is_in_list(OsTaskHandle task);
 uint8_t os_task_is_dead(OsTaskHandle task);
-uint8_t os_task_snapshot_is_busy(OsTaskHandle task);
 void os_recalculate_task_counters(void);
 void os_task_free_return_values(OsTaskHandle task);
 void os_set_task_dead(OsTaskHandle task);
@@ -618,6 +632,7 @@ void os_destroy_task(OsTaskHandle task);
 
 /* ---- sched.c: the clock, waits and the scheduler --------------------------------------------------------- */
 void os_preempt_for_higher_priority_ready_task(void);
+OsTaskHandle os_select_waiter(OsTaskWaitType wait_type, const void* object);
 OsStatus os_begin_task_wait(
     OsTaskHandle task,
     OsTaskWaitType wait_type,
@@ -643,19 +658,28 @@ OsStatus os_import_wait_begin(uint32_t* raw_return);
 WmResult os_import_wait_end(uint8_t abi);
 void os_wake_any_waiters(void);
 
-/* ---- sync.c: queues, mutexes, semaphores, event groups, timers ------------------------------------------- */
+/* ---- queue.c: queues ------------------------------------------------------------------------------------- */
 void os_queue_free_all(void);
+
+/* ---- mutex.c: mutexes ------------------------------------------------------------------------------------ */
 void os_mutex_free_all(void);
-void os_semaphore_free_all(void);
-int os_event_group_is_in_list(OsEventGroupHandle event_group);
-void os_event_group_free_all(void);
-void os_timer_free_all(void);
-void os_timer_delete_for_task(OsTaskHandle task);
 void os_recompute_task_priorities(void);
 void os_release_task_mutexes(OsTaskHandle task);
+
+/* ---- semaphore.c: semaphores ----------------------------------------------------------------------------- */
+void os_semaphore_free_all(void);
+
+/* ---- event.c: event groups ------------------------------------------------------------------------------- */
+int os_event_group_is_in_list(OsEventGroupHandle event_group);
+void os_event_group_free_all(void);
+
+/* ---- timer.c: software timers ---------------------------------------------------------------------------- */
+void os_timer_free_all(void);
+void os_timer_delete_for_task(OsTaskHandle task);
 void os_process_timers(void);
 
 /* ---- snapshot.c: snapshots and swapping a task out ------------------------------------------------------- */
+uint8_t os_task_snapshot_is_busy(OsTaskHandle task);
 void os_swap_discard(OsTaskHandle task);
 
 #endif
