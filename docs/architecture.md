@@ -48,13 +48,20 @@ All in `source/`.
 | `load.c` | a task's program: its metadata, its module loaded and instantiated, its entry function checked and called, all of it let go |
 | `memory.c` | a task's memory: its limit and use, reading and writing it, the program memory a call works on (`os_guest_*`) |
 | `error.c` | the last error, a task's error, the interpreter's results as statuses |
-| `object.c` | named objects: found by name, held and let go |
-| `task.c` | tasks (create, delay, suspend, priorities, what is known of them) and processes |
+| `object.c` | named objects: named, found by name, held and let go |
+| `task.c` | tasks: create, delay, suspend, priorities, what is known of them, how they end |
+| `process.c` | processes: programs spawned at run time, waited for and reclaimed (`os_processes_add`) |
 | `sched.c` | the clock, waits and the scheduler that runs task slices |
-| `sync.c` | queues, mutexes, semaphores, event groups, notifications, timers |
+| `queue.c` | queues: items of one size copied in and out |
+| `mutex.c` | mutexes: one owner, its priority raised to its waiters' |
+| `semaphore.c` | semaphores: a count taken and given |
+| `event.c` | event groups: bits tasks wait for, any or all |
+| `notify.c` | task notifications: a value sent straight to one task |
+| `timer.c` | software timers: at expiry they notify a task or count |
 | `abi.c` | the calls programs import: handles, and each call's checks |
 | `program.c` | programs processes share, loaded once |
 | `fs.c` | the virtual file system: mounts, open files, the WASI file calls |
+| `tar.c` | a file system in a tar archive: read only, files mapped where the archive lies |
 | `page.c` | paging: which frame leaves RAM, page stores, the promise of a slot |
 | `compress.c` | a page store in RAM, compressed |
 | `code.c` | code stores: decoded code kept where the processor reads it |

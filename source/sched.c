@@ -314,26 +314,6 @@ OsStatus os_schedule(void)
     return schedule_status;
 }
 
-uint32_t os_get_task_count(void)
-{
-    return g_os.task_count;
-}
-
-uint32_t os_get_ready_task_count(void)
-{
-    return g_os.ready_task_count;
-}
-
-uint32_t os_get_waiting_task_count(void)
-{
-    return g_os.waiting_task_count;
-}
-
-uint32_t os_get_timer_count(void)
-{
-    return g_os.timer_count;
-}
-
 static OsTaskHandle os_select_next_ready_task(void)
 {
     OsTaskHandle start = NULL;
@@ -392,6 +372,24 @@ void os_preempt_for_higher_priority_ready_task(void)
             os_request_task_stop(current);
             return;
         }
+    }
+}
+
+void os_request_preempt(void)
+{
+    OsTaskHandle task = NULL;
+
+    if (!g_os.initialized)
+    {
+        return;
+    }
+
+    g_os.preempt_requested = 1U;
+
+    task = g_os.current_task;
+    if (task != NULL && task->state == OS_TASK_RUNNING)
+    {
+        os_request_task_stop(task);
     }
 }
 
@@ -1143,4 +1141,27 @@ WmResult os_import_wait_end(uint8_t abi)
 uint64_t os_time_ms64(void)
 {
     return g_os.tick_ms_extended;
+}
+
+/* The task to wake of those waiting so on object: the highest priority, then the one waiting longest. */
+OsTaskHandle os_select_waiter(OsTaskWaitType wait_type, const void* object)
+{
+    OsTaskHandle task = NULL;
+    OsTaskHandle selected = NULL;
+
+    for (task = g_os.task_list; task != NULL; task = task->next)
+    {
+        if (task->state == OS_TASK_WAITING &&
+            task->wait_type == wait_type &&
+            task->wait_object.any == object &&
+            (selected == NULL ||
+             task->priority > selected->priority ||
+             (task->priority == selected->priority &&
+              task->wait_sequence < selected->wait_sequence)))
+        {
+            selected = task;
+        }
+    }
+
+    return selected;
 }
