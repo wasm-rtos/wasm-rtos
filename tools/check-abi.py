@@ -158,6 +158,14 @@ def kernel_calls():
                 continue
             for match in re.finditer(r'\{\s*"([\w-]+)",\s*"([^"]+)",\s*\w+,\s*(\d+)U?\s*\}', table.group(2)):
                 calls[(driver.group(1), match.group(1))] = (match.group(2), int(match.group(3)))
+        # A kind of object's calls (queue.c, ...): its table, named in its OsObjectKind with the interface.
+        for table in re.finditer(r"static const OsAbiCall (\w+)\[\]\s*=\s*\{(.*?)\n\};", text, flags=re.S):
+            kind = re.search(r'\{\s*"([\w-]+)",\s*%s\b' % table.group(1), text)
+            if kind is None:
+                problems.append("%s: no kind uses %s" % (os.path.basename(path), table.group(1)))
+                continue
+            for match in re.finditer(r'\{\s*"([\w-]+)",\s*"([^"]+)",\s*\w+,\s*(\d+)U?\s*\}', table.group(2)):
+                calls[(kind.group(1), match.group(1))] = (match.group(2), int(match.group(3)))
     return calls
 
 

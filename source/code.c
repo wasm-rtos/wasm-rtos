@@ -56,7 +56,7 @@ static void os_code_freed(void* context, WmModule* module);
 static void os_code_shutdown(void);
 
 static const OsCodeHooks g_code_hooks = {os_code_store_write_pending, os_code_shutdown};
-static const WmCodeImages g_code_images = {NULL, os_code_loaded, os_code_freed};
+static const WmCodeImages g_code_images = {&wm_code_images, NULL, os_code_loaded, os_code_freed};
 
 static uint32_t os_code_align(const OsCodeStore* store, uint32_t offset)
 {
@@ -123,8 +123,8 @@ OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
-    /* Code images are the register loop's records (wasm-rtos-vm decision 29): a store adds the loop. */
-    if (wm_fast_add() != NULL)
+    /* Code images are the register loop's records (wasm-rtos-vm decision 29): a store attaches the loop. */
+    if (wm_part_attach(&wm_fast) != NULL)
     {
         return OS_STATUS_UNSUPPORTED;
     }
@@ -153,9 +153,13 @@ OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority)
         slot->end = 0U;
         slot->images = 0U;
     }
+    /* The first store has the engine tell it of every module. */
+    if (g_code_store_count == 0U && wm_part_attach(&g_code_images.part) != NULL)
+    {
+        return OS_STATUS_OUT_OF_MEMORY;
+    }
     ++g_code_store_count;
     g_os.code = &g_code_hooks;
-    wm_set_code_images(&g_code_images);
     return OS_STATUS_OK;
 }
 
@@ -360,7 +364,7 @@ OsStatus os_code_store_write_pending(void)
 
 static void os_code_shutdown(void)
 {
-    wm_set_code_images(NULL);
+    (void)wm_part_detach(&g_code_images.part);
     while (g_code_wanted != NULL)
     {
         os_code_forget(&g_code_wanted);
@@ -369,3 +373,12 @@ static void os_code_shutdown(void)
     g_code_store_count = 0U;
     g_os.code = NULL;
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+static WmResult os_code_store_attach(const WmPart* part)
+{
+    return os_part_result(os_code_store_add((const OsCodeStore*)part, ((const OsCodeStore*)part)->priority));
+}
+
+const WmPartKind os_code_store = {"code store", os_code_store_attach, NULL};

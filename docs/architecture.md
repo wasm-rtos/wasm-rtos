@@ -31,8 +31,8 @@ interpreter (`vm/`) and the devices (`hw/`) have the same three.
 
 | Header | For |
 |---|---|
-| `include/wasm-rtos/os.h` | the host: everything it can add and call |
-| `include/wasm-rtos/fs.h` | the host: mounting file systems |
+| `include/wasm-rtos/os.h` | the host: the parts it can list, and everything it can call |
+| `include/wasm-rtos/fs.h` | the host: file systems as parts (`OsMount`, `OsTar`) |
 | `program/wasm-rtos.h` | programs: the kernel's calls (the ABI) |
 | `source/os_internal.h` | the kernel's files and the ABI layer, and the devices' names for kernel calls |
 | `source/os_kernel.h` | the kernel's own files: their structures, then what each file offers the others, grouped by file |
@@ -40,7 +40,10 @@ interpreter (`vm/`) and the devices (`hw/`) have the same three.
 
 ## Files
 
-All in `source/`.
+All in `source/`. A part's kind (wm.h, the engine's decision 35) lives in
+the file of its topic: `os_clock_port` in `sched.c`, `os_page_store` in
+`page.c`, `os_mount` in `fs.c`, `os_queues` in `queue.c`; `parts.c` holds
+only the ready-made ones.
 
 | File | Topic |
 |---|---|
@@ -50,7 +53,7 @@ All in `source/`.
 | `error.c` | the last error, a task's error, the interpreter's results as statuses |
 | `object.c` | what every kernel object shares (`OsObject`): its list, id, finding it; names, found by name, held and let go |
 | `task.c` | tasks: create, delay, suspend, priorities, what is known of them, how they end |
-| `process.c` | processes: programs spawned at run time, waited for and reclaimed (`os_processes_add`) |
+| `process.c` | processes: programs spawned at run time, waited for and reclaimed (`os_processes`) |
 | `sched.c` | the clock, waits and the scheduler that runs task slices |
 | `queue.c` | queues: items of one size copied in and out |
 | `mutex.c` | mutexes: one owner, its priority raised to its waiters' |
@@ -68,6 +71,7 @@ All in `source/`.
 | `snapshot.c` | a task's snapshot, and swapping it out |
 | `system.c` | the whole system saved and restored (deep sleep) |
 | `profile.c` | the profile of what runs |
+| `parts.c` | ready-made parts: every kind of object as one (`os_all_objects`) |
 | `hw_host.c` | the two kernel calls the devices know by other names |
 
 ## A program starts

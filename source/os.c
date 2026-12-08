@@ -1,7 +1,7 @@
 /*
  * The kernel's start and shutdown, and the imports programs link to: host
- * functions made once and shared, the host's import tables (os_import_add)
- * and loaders (os_loader_add), WASI without files (the interpreter's,
+ * functions made once and shared (the engine's), the kernel's interfaces as
+ * the first table, loaders, WASI without files (the interpreter's,
  * wm_wasi.h, on kernel time) with programs' output (os_output_port_set),
  * and resolving a program's imports by them.
  */
@@ -10,16 +10,6 @@
 #include "wm_wasi.h"
 #include "wasi.h"
 
-static WmResult os_resolve_host_import(
-    const WmModule* program,
-    const char* module,
-    uint32_t module_length,
-    const char* name,
-    uint32_t name_length,
-    WmFunc** out
-);
-
-static OsHostFunctionNode* g_os_host_functions;
 
 /* WASI proc_exit ends a program with this trap. */
 const char os_exit_trap[] = "trap: exit";
@@ -29,69 +19,11 @@ int os_name_is(const char* text, uint32_t length, const char* name)
     return strlen(name) == length && memcmp(text, name, length) == 0;
 }
 
-WmResult os_host_function(const char* signature, OsHostImportFunction function, WmFunc** out)
-{
-    OsHostFunctionNode* node = NULL;
-    uint8_t params[16];
-    uint8_t results[1];
-    uint32_t param_count = 0U;
-    uint32_t result_count = 0U;
-    *out = NULL;
-    for (node = g_os_host_functions; node != NULL; node = node->next)
-    {
-        if (node->function == function && strcmp(node->signature, signature) == 0)
-        {
-            *out = node->func;
-            return NULL;
-        }
-    }
-
-    /* "r(ppp)": one result letter or v, then the parameters (read by the devices' library). */
-    if (hw_signature(signature, params, &param_count, results, &result_count) != 0)
-    {
-        return "invalid host function signature";
-    }
-
-    node = (OsHostFunctionNode*)calloc(1U, sizeof(OsHostFunctionNode));
-    if (node == NULL)
-    {
-        return "out of memory";
-    }
-    /* Shared by every task: the engine's, charged to no task's store. */
-    node->func = wm_host_function_new(params, param_count, results, result_count, function, NULL);
-    if (node->func == NULL)
-    {
-        free(node);
-        return "out of memory";
-    }
-    node->signature = (char*)malloc(strlen(signature) + 1U);
-    if (node->signature == NULL)
-    {
-        wm_host_function_free(node->func);
-        free(node);
-        return "out of memory";
-    }
-    strcpy(node->signature, signature);
-    node->function = function;
-    node->next = g_os_host_functions;
-    g_os_host_functions = node;
-    *out = node->func;
-    return NULL;
-}
-
-static void os_host_functions_free(void)
-{
-    while (g_os_host_functions != NULL)
-    {
-        OsHostFunctionNode* next = g_os_host_functions->next;
-        wm_host_function_free(g_os_host_functions->func);
-        free(g_os_host_functions->signature);
-        free(g_os_host_functions);
-        g_os_host_functions = next;
-    }
-}
-
 OsState g_os;
+/* No port: every function NULL, as a port cleared to zeros was. */
+static const OsOutputPort os_no_output_port;
+/* The output port listed (it stays while attached), or the empty one: never NULL. */
+static const OsOutputPort* g_output_port = &os_no_output_port;
 
 uint32_t os_guest_args(const char* const** out_argv)
 {
@@ -117,8 +49,13 @@ WmResult os_guest_exit(uint32_t code)
     return os_exit_trap;
 }
 
-OsStatus os_init(void)
+/* The kernel's own interfaces, and the devices' through them: asked before any of the host's tables. */
+static const WmStoreLimit g_os_store_limit = {&wm_store_limit, os_store_growing};
+
+OsStatus os_init(const WmPart* const* parts, uint32_t count)
 {
+    WmResult result = NULL;
+
     os_shutdown();
 
     g_os.next_task_id = 1U;
@@ -127,12 +64,16 @@ OsStatus os_init(void)
         OS_NEXT_ID(kind) = 1U;
     }
     g_os.next_wait_sequence = 1U;
-    wm_set_store_growing(os_store_growing);
     g_os.initialized = 1U;
     os_clear_last_error();
-    /* The kernel's own interfaces, and the devices' through them: the first table. */
-    (void)os_import_add(&os_abi_imports);
-
+    /* The host's list first (an allocator in it must come before anything is made), then the kernel's own. */
+    if ((result = wm_parts_attach(parts, count)) != NULL || (result = wm_part_attach(&os_abi_imports.part)) != NULL ||
+        (result = wm_part_attach(&g_os_store_limit.part)) != NULL)
+    {
+        os_shutdown();
+        os_set_last_error(NULL, "part", result, OS_STATUS_INVALID_ARGUMENT);
+        return OS_STATUS_INVALID_ARGUMENT;
+    }
     return OS_STATUS_OK;
 }
 
@@ -140,9 +81,9 @@ void os_shutdown(void)
 {
     OsTaskHandle task = g_os.task_list;
 
-    if (g_os.clock_wakeup_armed && g_os.clock_port.cancel_wakeup != NULL)
+    if (g_os.clock_wakeup_armed && g_clock_port->cancel_wakeup != NULL)
     {
-        g_os.clock_port.cancel_wakeup(g_os.clock_port.context);
+        g_clock_port->cancel_wakeup(g_clock_port->context);
     }
 
     /* Out of the list before it goes: releasing its handles may delete an object, which looks at the others. */
@@ -160,19 +101,7 @@ void os_shutdown(void)
         task = next;
     }
 
-    os_queue_free_all();
-    os_mutex_free_all();
-    os_semaphore_free_all();
-    os_event_group_free_all();
-    os_timer_free_all();
-    /* The tables are the host's: they are let go, to be added again after the next os_init. */
-    while (g_os.imports != NULL)
-    {
-        OsImports* next = g_os.imports->next;
-        g_os.imports->next = NULL;
-        g_os.imports = next;
-    }
-    os_host_functions_free();
+    os_kinds_free_all();
     wm_wasi_free();
     if (g_os.fs != NULL)
     {
@@ -187,32 +116,12 @@ void os_shutdown(void)
     {
         g_os.code->shutdown();
     }
+    /* Every part, the last first; the last table takes the shared host functions with it. */
+    wm_parts_detach_all();
 
     memset(&g_os, 0, sizeof(g_os));
-}
-
-OsStatus os_import_add(OsImports* imports)
-{
-    OsImports** at = &g_os.imports;
-    if (imports == NULL || (imports->functions == NULL && imports->find == NULL))
-    {
-        return OS_STATUS_INVALID_ARGUMENT;
-    }
-    if (!g_os.initialized)
-    {
-        return OS_STATUS_ERROR;
-    }
-    /* At the end: tables are asked in the order they were added. Added twice, it stays where it was. */
-    for (; *at != NULL; at = &(*at)->next)
-    {
-        if (*at == imports)
-        {
-            return OS_STATUS_OK;
-        }
-    }
-    imports->next = NULL;
-    *at = imports;
-    return OS_STATUS_OK;
+    os_clock_port_clear();
+    g_output_port = &os_no_output_port;
 }
 
 const char os_not_mine[] = "not this loader's program";
@@ -225,7 +134,7 @@ OsStatus os_loader_add(const OsLoader* loader)
     }
     if (!g_os.initialized)
     {
-        OsStatus status = os_init();
+        OsStatus status = os_init(NULL, 0U);
         if (status != OS_STATUS_OK)
         {
             return status;
@@ -254,7 +163,7 @@ WmResult os_loader_host_import(
 )
 {
     (void)context;
-    return os_resolve_host_import(importing, module, module_length, name, name_length, out);
+    return wm_host_import_find(importing, module, module_length, name, name_length, out);
 }
 
 /*
@@ -287,14 +196,14 @@ OsStatus os_output_port_set(const OsOutputPort* port)
 {
     if (port == NULL)
     {
-        memset(&g_os.output_port, 0, sizeof(g_os.output_port));
+        g_output_port = &os_no_output_port;
         return OS_STATUS_OK;
     }
     if (port->write == NULL)
     {
         return OS_STATUS_INVALID_ARGUMENT;
     }
-    g_os.output_port = *port;
+    g_output_port = port;
     return OS_STATUS_OK;
 }
 
@@ -304,10 +213,10 @@ void os_output_write(uint32_t fd, const void* data, uint32_t size)
     {
         return;
     }
-    if (g_os.output_port.write != NULL)
+    if (g_output_port->write != NULL)
     {
         uint32_t task_id = g_os.current_task != NULL ? g_os.current_task->id : 0U;
-        g_os.output_port.write(g_os.output_port.context, task_id, fd, data, size);
+        g_output_port->write(g_output_port->context, task_id, fd, data, size);
         return;
     }
     {
@@ -372,50 +281,7 @@ static WmResult os_wasi_find(const WmModule* program, const char* module, uint32
     return wm_wasi_resolve(&g_os_wasi_host, module, module_length, name, name_length, out);
 }
 
-OsImports os_wasi = {NULL, NULL, 0U, os_wasi_find, NULL};
-
-/*
- * The host function an import names (decision 20): the tables in the order
- * they were added, the kernel's own first; then, for what none has, what
- * the tables that find their own answer (WASI: ENOSYS). *out stays NULL
- * when nothing answers.
- */
-static WmResult os_resolve_host_import(
-    const WmModule* program,
-    const char* module,
-    uint32_t module_length,
-    const char* name,
-    uint32_t name_length,
-    WmFunc** out
-)
-{
-    *out = NULL;
-    for (int absent = 0; absent < 2; ++absent)
-    {
-        for (const OsImports* t = g_os.imports; t != NULL; t = t->next)
-        {
-            if (!absent && t->functions != NULL && (t->module == NULL || os_name_is(module, module_length, t->module)))
-            {
-                for (uint32_t i = 0U; i < t->count; ++i)
-                {
-                    if (os_name_is(name, name_length, t->functions[i].name))
-                    {
-                        return os_host_function(t->functions[i].signature, t->functions[i].function, out);
-                    }
-                }
-            }
-            if (t->find != NULL)
-            {
-                WmResult result = t->find(program, module, module_length, name, name_length, absent, out);
-                if (result != NULL || *out != NULL)
-                {
-                    return result;
-                }
-            }
-        }
-    }
-    return NULL;
-}
+const WmHostImports os_wasi = {&wm_host_imports, NULL, NULL, 0U, os_wasi_find};
 
 WmResult os_resolve_import(
     void* context,
@@ -436,7 +302,7 @@ WmResult os_resolve_import(
     {
         return "unlinkable: programs import only functions";
     }
-    result = os_resolve_host_import(link->program, module, module_length, name, name_length, &out->as.func);
+    result = wm_host_import_find(link->program, module, module_length, name, name_length, &out->as.func);
     if (g_os.profile != NULL && out->as.func != NULL)
     {
         g_os.profile->imported(module, module_length, name, name_length, out->as.func);
@@ -450,3 +316,24 @@ WmResult os_resolve_import(
     }
     return result;
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+static WmResult os_output_attach(const WmPart* part)
+{
+    return os_part_result(os_output_port_set((const OsOutputPort*)part));
+}
+
+static WmResult os_output_detach(const WmPart* part)
+{
+    (void)part;
+    return os_part_result(os_output_port_set(NULL));
+}
+
+static WmResult os_loader_attach(const WmPart* part)
+{
+    return os_part_result(os_loader_add((const OsLoader*)part));
+}
+
+const WmPartKind os_output_port = {"output port", os_output_attach, os_output_detach};
+const WmPartKind os_loader = {"loader", os_loader_attach, NULL};

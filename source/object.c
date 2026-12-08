@@ -5,6 +5,69 @@
  */
 #include "os_kernel.h"
 
+/* A kind in: its hooks asked from now on, its calls for programs linked from now on. Again: the same. */
+void os_kind_add(const OsObjectKind* kind)
+{
+    OS_KIND(kind->type) = kind;
+}
+
+/* Shutdown: every object of every kind that came in. */
+void os_kinds_free_all(void)
+{
+    for (uint32_t type = OS_OBJECT_QUEUE; type <= OS_OBJECT_TIMER; ++type)
+    {
+        if (OS_KIND(type) != NULL)
+        {
+            os_objects_free((OsObjectType)type, OS_KIND(type)->free);
+        }
+    }
+}
+
+void os_kinds_release(OsTaskHandle task)
+{
+    for (uint32_t type = OS_OBJECT_QUEUE; type <= OS_OBJECT_TIMER; ++type)
+    {
+        if (OS_KIND(type) != NULL && OS_KIND(type)->release != NULL)
+        {
+            OS_KIND(type)->release(task);
+        }
+    }
+}
+
+void os_kinds_forget(OsTaskHandle task)
+{
+    for (uint32_t type = OS_OBJECT_QUEUE; type <= OS_OBJECT_TIMER; ++type)
+    {
+        if (OS_KIND(type) != NULL && OS_KIND(type)->forget != NULL)
+        {
+            OS_KIND(type)->forget(task);
+        }
+    }
+}
+
+uint8_t os_kinds_hold(OsTaskHandle task)
+{
+    for (uint32_t type = OS_OBJECT_QUEUE; type <= OS_OBJECT_TIMER; ++type)
+    {
+        if (OS_KIND(type) != NULL && OS_KIND(type)->holds != NULL && OS_KIND(type)->holds(task))
+        {
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+void os_kinds_tick(void)
+{
+    for (uint32_t type = OS_OBJECT_QUEUE; type <= OS_OBJECT_TIMER; ++type)
+    {
+        if (OS_KIND(type) != NULL && OS_KIND(type)->tick != NULL)
+        {
+            OS_KIND(type)->tick();
+        }
+    }
+}
+
 /* Last of its kind, with the next id. */
 void os_object_add(OsObjectType kind, OsObject* object)
 {
@@ -156,15 +219,7 @@ void os_object_release(OsObjectType type, uint32_t id)
         --object->guest_refs;
         return;
     }
-    switch (type)
-    {
-        case OS_OBJECT_QUEUE: os_queue_delete((OsQueueHandle)object); break;
-        case OS_OBJECT_MUTEX: os_mutex_delete((OsMutexHandle)object); break;
-        case OS_OBJECT_SEMAPHORE: os_semaphore_delete((OsSemaphoreHandle)object); break;
-        case OS_OBJECT_EVENT_GROUP: os_event_group_delete((OsEventGroupHandle)object); break;
-        case OS_OBJECT_TIMER: os_timer_delete((OsTimerHandle)object); break;
-        default: break;
-    }
+    OS_KIND(type)->remove(object);
 }
 
 OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name)
@@ -194,3 +249,13 @@ OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name)
     object->name = copy;
     return OS_STATUS_OK;
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+/* os_queues, os_mutexes, …: the part is the kind of object's own part kind, its first field. */
+WmResult os_objects_attach(const WmPart* part)
+{
+    os_kind_add((const OsObjectKind*)*part);
+    return NULL;
+}
+

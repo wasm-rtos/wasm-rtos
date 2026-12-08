@@ -337,3 +337,18 @@ OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t
     out_store->drop = os_compress_drop;
     return OS_STATUS_OK;
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+/* The store the region makes, kept here: a part in flash cannot hold it. */
+static OsPageStore g_compressed_store;
+
+static WmResult os_compressed_store_attach(const WmPart* part)
+{
+    const OsCompressedStore* own = (const OsCompressedStore*)part;
+    OsStatus status = os_page_store_compressed(&g_compressed_store, own->region, own->bytes);
+    return os_part_result(status != OS_STATUS_OK ? status : os_page_store_add(&g_compressed_store, own->priority));
+}
+
+const WmPartKind os_compressed_store = {"compressed page store", os_compressed_store_attach, NULL};
+

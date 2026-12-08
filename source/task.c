@@ -113,7 +113,7 @@ OsStatus os_task_initialize(
 
     if (!g_os.initialized)
     {
-        status = os_init();
+        status = os_init(NULL, 0U);
         if (status != OS_STATUS_OK)
         {
             os_task_drop_process(process);
@@ -405,7 +405,7 @@ OsStatus os_task_suspend(OsTaskHandle task)
     }
 
     os_set_task_suspended(task);
-    os_recompute_task_priorities();
+    os_task_priorities();
     os_recalculate_task_counters();
 
     return OS_STATUS_OK;
@@ -456,7 +456,7 @@ OsStatus os_task_set_priority(OsTaskHandle task, uint32_t priority)
     }
 
     task->base_priority = priority;
-    os_recompute_task_priorities();
+    os_task_priorities();
     os_preempt_for_higher_priority_ready_task();
     return OS_STATUS_OK;
 }
@@ -923,8 +923,8 @@ void os_set_task_dead(OsTaskHandle task)
         os_transfer_finish_task(task->id);
     }
     os_cancel_task_wait(task, OS_STATUS_TASK_DEAD);
-    os_release_task_mutexes(task);
-    os_timer_delete_for_task(task);
+    os_kinds_release(task);
+    os_kinds_forget(task);
     task->state = OS_TASK_DEAD;
     task->wake_tick_ms = 0U;
     os_task_drop_wasm(task, 0U);
@@ -972,7 +972,7 @@ static void os_request_task_delete(OsTaskHandle task)
 
     task->delete_requested = 1U;
     os_record_task_exit(task, OS_TASK_EXIT_DELETED, 0U);
-    os_timer_delete_for_task(task);
+    os_kinds_forget(task);
     task->state = OS_TASK_DEAD;
     task->wake_tick_ms = 0U;
     os_request_task_stop(task);
@@ -1007,8 +1007,8 @@ void os_destroy_task(OsTaskHandle task)
         os_transfer_finish_task(task->id);
     }
     os_cancel_task_wait(task, OS_STATUS_TASK_DEAD);
-    os_release_task_mutexes(task);
-    os_timer_delete_for_task(task);
+    os_kinds_release(task);
+    os_kinds_forget(task);
     os_record_task_exit(task, OS_TASK_EXIT_DELETED, 0U);
     task->state = OS_TASK_DEAD;
     if (g_os.proc != NULL)
@@ -1030,3 +1030,22 @@ uint32_t os_guest_last_wait_value(void)
 {
     return g_os.current_task != NULL ? g_os.current_task->last_wait_value : 0U;
 }
+
+/* Every task's priority: its base one, then what a kind adds (mutexes: owners inherit their waiters'). */
+void os_task_priorities(void)
+{
+    OsTaskHandle task = NULL;
+
+    for (task = g_os.task_list; task != NULL; task = task->next)
+    {
+        if (task->state != OS_TASK_DEAD)
+        {
+            task->priority = task->base_priority;
+        }
+    }
+    if (OS_KIND(OS_OBJECT_MUTEX) != NULL)
+    {
+        OS_KIND(OS_OBJECT_MUTEX)->inherit();
+    }
+}
+

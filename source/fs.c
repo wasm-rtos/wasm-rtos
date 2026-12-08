@@ -1642,7 +1642,7 @@ typedef struct OsFsWasiImport
 {
     const char* name;
     const char* signature;
-    OsHostImportFunction function;
+    WmHostFunction function;
 } OsFsWasiImport;
 
 /* Same layout in wasi_unstable and wasi_snapshot_preview1. */
@@ -1701,7 +1701,7 @@ static WmResult os_fs_find(const OsFsWasiImport* table, uint32_t count, const ch
     {
         if (os_name_is(name, name_length, table[index].name))
         {
-            return os_host_function(table[index].signature, table[index].function, out);
+            return wm_host_function_shared(table[index].signature, table[index].function, out);
         }
     }
     return NULL;
@@ -1733,3 +1733,18 @@ WmResult os_fs_resolve_wasi(const char* module, uint32_t module_length, const ch
     return os_fs_find(g_wasi_unstable, (uint32_t)(sizeof(g_wasi_unstable) / sizeof(g_wasi_unstable[0])), name,
                       name_length, out);
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+static WmResult os_mount_attach(const WmPart* part)
+{
+    const OsMount* mount = (const OsMount*)part;
+    return os_part_result(os_fs_mount(mount->path, mount->driver, mount->context));
+}
+
+static WmResult os_mount_detach(const WmPart* part)
+{
+    return os_part_result(os_fs_unmount(((const OsMount*)part)->path));
+}
+
+const WmPartKind os_mount = {"mount", os_mount_attach, os_mount_detach};

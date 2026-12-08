@@ -362,3 +362,26 @@ const OsFsDriver os_fs_tar_driver =
     os_tar_read_dir,
     os_tar_map
 };
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+/* An archive mounted at the part's path: its state made here, freed when it is unmounted. */
+static WmResult os_tar_attach(const WmPart* part)
+{
+    const OsTar* own = (const OsTar*)part;
+    OsFsTar* tar = (OsFsTar*)calloc(1U, sizeof(OsFsTar));
+    OsStatus status = OS_STATUS_OUT_OF_MEMORY;
+
+    if (tar != NULL && (status = os_fs_tar_init(tar, own->image, own->size)) == OS_STATUS_OK)
+    {
+        status = os_fs_mount(own->path, &os_fs_tar_driver, tar);
+    }
+    if (status != OS_STATUS_OK)
+    {
+        free(tar);
+    }
+    return os_part_result(status);
+}
+
+const WmPartKind os_tar = {"tar archive", os_tar_attach, NULL};
+

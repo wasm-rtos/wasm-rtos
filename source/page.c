@@ -83,7 +83,6 @@ typedef struct OsPageStoreEntry
 {
     /* The host's pointer, by which it names the store. */
     const OsPageStore* key;
-    OsPageStore store;
     uint32_t priority;
     uint32_t first;
     /* A bit per slot: in use. */
@@ -137,7 +136,7 @@ static OsPageStoreEntry* os_page_entry_of(uint32_t slot, uint32_t* out_local)
     for (i = 0U; i < OS_PAGE_MAX_STORES; ++i)
     {
         OsPageStoreEntry* entry = &g_page.entries[i];
-        if (entry->present && slot - entry->first < entry->store.slots)
+        if (entry->present && slot - entry->first < entry->key->slots)
         {
             *out_local = slot - entry->first;
             return entry;
@@ -170,7 +169,7 @@ static uint32_t os_page_limit(void)
     {
         if (g_page.entries[i].present && !g_page.entries[i].leaving)
         {
-            slots += g_page.entries[i].store.slots;
+            slots += g_page.entries[i].key->slots;
         }
     }
     return slots;
@@ -313,9 +312,9 @@ static void os_page_tell_dropped(uint32_t slot)
 {
     uint32_t local = 0U;
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
-    if (entry != NULL && !os_page_local_used(entry, local) && entry->store.drop != NULL)
+    if (entry != NULL && !os_page_local_used(entry, local) && entry->key->drop != NULL)
     {
-        entry->store.drop(entry->store.context, local);
+        entry->key->drop(entry->key->context, local);
     }
 }
 
@@ -330,9 +329,9 @@ static void os_page_release_slot(uint32_t slot, int tell)
         entry->used[local / 32U] &= ~(1UL << (local % 32U));
         --entry->used_count;
         --g_page.stored;
-        if (tell && entry->store.drop != NULL)
+        if (tell && entry->key->drop != NULL)
         {
-            entry->store.drop(entry->store.context, local);
+            entry->key->drop(entry->key->context, local);
         }
     }
 }
@@ -357,7 +356,7 @@ static OsPageStoreEntry* os_page_entry_for_write(uint32_t skip)
     {
         uint32_t i = (g_page.turn + n) % OS_PAGE_MAX_STORES;
         OsPageStoreEntry* entry = &g_page.entries[i];
-        if (entry->present && !entry->leaving && entry->used_count < entry->store.slots && !(skip & (1U << i)) &&
+        if (entry->present && !entry->leaving && entry->used_count < entry->key->slots && !(skip & (1U << i)) &&
             (best == NULL || entry->priority > best->priority))
         {
             best = entry;
@@ -398,9 +397,9 @@ static uint32_t os_page_next_slot(uint32_t old, uint32_t skip)
     index = entry->head;
     while (os_page_local_used(entry, index))
     {
-        index = index + 1U == entry->store.slots ? 0U : index + 1U;
+        index = index + 1U == entry->key->slots ? 0U : index + 1U;
     }
-    entry->head = index + 1U == entry->store.slots ? 0U : index + 1U;
+    entry->head = index + 1U == entry->key->slots ? 0U : index + 1U;
     os_page_use_slot(entry->first + index);
     return entry->first + index;
 }
@@ -419,7 +418,7 @@ static OsStatus os_page_store_write(uint32_t slot, const void* frame)
 {
     uint32_t local = 0U;
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
-    OsStatus status = entry != NULL ? entry->store.write(entry->store.context, local, frame) : OS_STATUS_ERROR;
+    OsStatus status = entry != NULL ? entry->key->write(entry->key->context, local, frame) : OS_STATUS_ERROR;
 
     if (status == OS_STATUS_OK)
     {
@@ -433,7 +432,7 @@ static OsStatus os_page_store_read(uint32_t slot, void* frame)
 {
     uint32_t local = 0U;
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
-    OsStatus status = entry != NULL ? entry->store.read(entry->store.context, local, frame) : OS_STATUS_ERROR;
+    OsStatus status = entry != NULL ? entry->key->read(entry->key->context, local, frame) : OS_STATUS_ERROR;
 
     if (status == OS_STATUS_OK)
     {
@@ -542,7 +541,7 @@ static WmResult os_page_read_start(void* context, uint32_t slot, uint8_t* frame,
         read = OS_PAGE_FLAG_GET(g_page.reads[i].busy) ? NULL : &g_page.reads[i];
     }
     /* A store that reads at once, no room to note it, or it failed in the background just now: read it at once. */
-    if (entry == NULL || entry->store.read_start == NULL || read == NULL || slot == g_page.failed_slot)
+    if (entry == NULL || entry->key->read_start == NULL || read == NULL || slot == g_page.failed_slot)
     {
         g_page.failed_slot = OS_PAGE_NO_SLOT;
         return os_page_read(NULL, slot, frame);
@@ -554,7 +553,7 @@ static WmResult os_page_read_start(void* context, uint32_t slot, uint8_t* frame,
     OS_PAGE_FLAG_PUT(read->done, 0U);
     read->writing = 0U;
     OS_PAGE_FLAG_PUT(read->busy, 1U);
-    status = entry->store.read_start(entry->store.context, local, frame);
+    status = entry->key->read_start(entry->key->context, local, frame);
     if (status == OS_STATUS_PENDING)
     {
         return wm_page_wait;
@@ -579,7 +578,7 @@ static OsStatus os_page_store_finish(uint32_t slot)
 {
     uint32_t local = 0U;
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
-    return entry != NULL && entry->store.finish != NULL ? entry->store.finish(entry->store.context, local)
+    return entry != NULL && entry->key->finish != NULL ? entry->key->finish(entry->key->context, local)
                                                         : OS_STATUS_ERROR;
 }
 
@@ -662,7 +661,7 @@ static WmResult os_page_write_start(void* context, uint32_t* slot, const uint8_t
     }
     entry = os_page_entry_of(chosen, &local);
     /* A store that writes at once, or no room in the pool for frames on their way out: written now. */
-    if (entry->store.write_start == NULL || !g_page.pool_for_writes)
+    if (entry->key->write_start == NULL || !g_page.pool_for_writes)
     {
         os_page_slot_back(old, chosen);
         return os_page_write(context, slot, frame);
@@ -674,7 +673,7 @@ static WmResult os_page_write_start(void* context, uint32_t* slot, const uint8_t
     OS_PAGE_FLAG_PUT(write->done, 0U);
     write->writing = 1U;
     OS_PAGE_FLAG_PUT(write->busy, 1U);
-    status = entry->store.write_start(entry->store.context, local, frame);
+    status = entry->key->write_start(entry->key->context, local, frame);
     if (status == OS_STATUS_PENDING)
     {
         ++g_page.writes;
@@ -757,7 +756,9 @@ static const OsPageHooks g_page_hooks = {
     os_swap_discard, os_page_shutdown,
 };
 
-static WmPager os_pager = {NULL, os_page_reserve, os_page_room, os_page_write, os_page_read, os_page_drop, NULL, NULL, NULL, os_page_block};
+/* Where the pool of the first store's RAM is, for the engine (filled when paging comes on). */
+static WmFramePool g_frame_pool = {&wm_frame_pool, NULL, 0U};
+static WmPager os_pager = {&wm_pager, NULL, os_page_reserve, os_page_room, os_page_write, os_page_read, os_page_drop, NULL, NULL, NULL, os_page_block};
 
 uint32_t os_page_ram_bytes(const OsPageStore* store)
 {
@@ -778,8 +779,8 @@ static void os_page_set_background(void)
     for (i = 0U; i < OS_PAGE_MAX_STORES; ++i)
     {
         const OsPageStoreEntry* entry = &g_page.entries[i];
-        reads |= (uint8_t)(entry->present && entry->store.read_start != NULL);
-        writes |= (uint8_t)(entry->present && entry->store.write_start != NULL);
+        reads |= (uint8_t)(entry->present && entry->key->read_start != NULL);
+        writes |= (uint8_t)(entry->present && entry->key->write_start != NULL);
     }
     os_pager.read_start = reads ? os_page_read_start : NULL;
     os_pager.write_start = writes ? os_page_write_start : NULL;
@@ -816,7 +817,6 @@ static OsStatus os_page_entry_add(const OsPageStore* store, uint32_t priority)
     }
     memset(&g_page.entries[i], 0, sizeof(g_page.entries[i]));
     g_page.entries[i].key = store;
-    g_page.entries[i].store = *store;
     g_page.entries[i].priority = priority;
     g_page.entries[i].first = g_page.next_first;
     g_page.entries[i].used = used;
@@ -867,16 +867,27 @@ OsStatus os_page_store_set(const OsPageStore* store)
         g_page.pool = NULL;
         return status;
     }
+    /* The engine's pager and frame pool, as parts it detaches at shutdown (wm.h). */
     if (store->ram_frames != 0U)
     {
-        wm_set_frame_pool(store->ram != NULL ? (uint8_t*)store->ram : (uint8_t*)g_page.pool,
-                          os_page_ram_bytes(store) / wm_frame_size());
+        g_frame_pool.memory = store->ram != NULL ? (uint8_t*)store->ram : (uint8_t*)g_page.pool;
+        g_frame_pool.frames = os_page_ram_bytes(store) / wm_frame_size();
+        if (wm_part_attach(&g_frame_pool.part) != NULL)
+        {
+            os_page_shutdown();
+            return OS_STATUS_OUT_OF_MEMORY;
+        }
+    }
+    if (wm_part_attach(&os_pager.part) != NULL)
+    {
+        (void)wm_part_detach(&g_frame_pool.part);
+        os_page_shutdown();
+        return OS_STATUS_OUT_OF_MEMORY;
     }
     g_page.ram_frames = store->ram_frames;
     g_page.pool_for_writes = (uint8_t)(store->ram_frames == 0U || store->write_start != NULL);
     g_page.on = 1U;
     g_page.failed_slot = OS_PAGE_NO_SLOT;
-    wm_set_pager(&os_pager);
     g_os.page = &g_page_hooks;
     return OS_STATUS_OK;
 }
@@ -939,7 +950,7 @@ static OsStatus os_page_image_move(OsPageImage* image, void* context)
     {
         uint32_t old = image->slots[i];
         uint32_t slot = 0U;
-        if (old - leaving->first >= leaving->store.slots)
+        if (old - leaving->first >= leaving->key->slots)
         {
             continue;
         }
@@ -989,7 +1000,7 @@ OsStatus os_page_store_remove(const OsPageStore* store)
         uint32_t frames = wm_memory_frames(memory);
         for (index = 0U; index < frames && status == OS_STATUS_OK; ++index)
         {
-            if (wm_memory_frame_slot(memory, index) - entry->first < entry->store.slots &&
+            if (wm_memory_frame_slot(memory, index) - entry->first < entry->key->slots &&
                 wm_memory_frame_unstore(memory, index) != NULL)
             {
                 status = OS_STATUS_ERROR;
@@ -1022,7 +1033,7 @@ OsStatus os_page_store_lost(const OsPageStore* store)
         return OS_STATUS_INVALID_ARGUMENT;
     }
     first = entry->first;
-    count = entry->store.slots;
+    count = entry->key->slots;
     /* Reads and writes on their way to it end as failed: nobody waits for a store that is gone. */
     for (i = 0U; i < OS_PAGE_MAX_READS + OS_PAGE_MAX_WRITES; ++i)
     {
@@ -1049,7 +1060,7 @@ OsStatus os_page_get_store_stats(const OsPageStore* store, OsPageStoreStats* out
         return OS_STATUS_INVALID_ARGUMENT;
     }
     out_stats->priority = entry->priority;
-    out_stats->slots = entry->store.slots;
+    out_stats->slots = entry->key->slots;
     out_stats->used_slots = entry->used_count;
     out_stats->stores = entry->stores;
     out_stats->loads = entry->loads;
@@ -1264,8 +1275,8 @@ void os_page_shutdown(void)
 
     if (g_page.on)
     {
-        wm_set_pager(NULL);
-        wm_set_frame_pool(NULL, 0U);
+        (void)wm_part_detach(&os_pager.part);
+        (void)wm_part_detach(&g_frame_pool.part);
     }
     for (i = 0U; i < OS_PAGE_MAX_STORES; ++i)
     {
@@ -1275,3 +1286,25 @@ void os_page_shutdown(void)
     memset(&g_page, 0, sizeof(g_page));
     g_os.page = NULL;
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+/* The first store listed turns paging on and gives the RAM budget; those after it add slots. */
+static WmResult os_page_store_attach(const WmPart* part)
+{
+    const OsPageStore* store = (const OsPageStore*)part;
+    OsStatus status = OS_STATUS_OK;
+
+    if (g_page.on)
+    {
+        return os_part_result(os_page_store_add(store, store->priority));
+    }
+    status = os_page_store_set(store);
+    if (status == OS_STATUS_OK && store->priority != 0U)
+    {
+        status = os_page_store_priority(store, store->priority);
+    }
+    return os_part_result(status);
+}
+
+const WmPartKind os_page_store = {"page store", os_page_store_attach, NULL};

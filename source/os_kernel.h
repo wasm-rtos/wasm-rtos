@@ -157,13 +157,6 @@ typedef struct OsLastError
  * Host functions made for import tables, shared by every task and kept
  * until os_shutdown: one per table entry that a program used.
  */
-typedef struct OsHostFunctionNode
-{
-    char* signature;
-    OsHostImportFunction function;
-    WmFunc* func;
-    struct OsHostFunctionNode* next;
-} OsHostFunctionNode;
 
 /*
  * What every kernel object (queue, mutex, semaphore, event group, timer)
@@ -186,6 +179,57 @@ typedef struct OsObject
 
 /* Each object of a kind as its own type: for (OS_EACH(queue, OS_OBJECT_QUEUE)) with queue an OsQueueHandle. */
 #define OS_EACH(item, kind) (item) = (void*)OS_OBJECTS(kind); (item) != NULL; (item) = (void*)(item)->object.next
+
+/* A call of a kernel interface programs import as "wasm-rtos:kernel/<interface>@1.<minor>.0", from that minor on. */
+typedef struct OsAbiCall
+{
+    const char* name;
+    const char* signature;
+    WmHostFunction function;
+    uint8_t since;
+} OsAbiCall;
+
+/* Calls of one interface: several kinds share "sync". */
+typedef struct OsAbiInterface
+{
+    const char* interface;
+    const OsAbiCall* calls;
+    uint32_t count;
+} OsAbiInterface;
+
+/*
+ * A kind of kernel object (queue.c, mutex.c, semaphore.c, event.c,
+ * timer.c), in flash: what the kernel asks of it without knowing it. A kind
+ * comes in with its part (os_queues, …: its calls for programs) or its first
+ * object; a hook it has no use for is NULL.
+ */
+typedef struct OsObjectKind
+{
+    /* As a part (os_queues...): its own kind, attached by os_objects_attach (object.c). */
+    WmPartKind part_kind;
+    OsObjectType type;
+    OsAbiInterface abi;
+    /* Its memory, at shutdown. */
+    void (*free)(OsObject* object);
+    /* The last program's handle is gone: delete it, waking its waiters. */
+    void (*remove)(OsObject* object);
+    /* For wait.any: whether it has something for a waiter. */
+    uint8_t (*ready)(const OsObject* object);
+    /* A task ends: let go of what it holds (mutexes). */
+    void (*release)(OsTaskHandle task);
+    /* A task ends or is to be deleted: drop what aims at it (timers). */
+    void (*forget)(OsTaskHandle task);
+    /* Whether it holds the task, which a snapshot then waits for (timers aimed at it). */
+    uint8_t (*holds)(OsTaskHandle task);
+    /* At every time event (timers). */
+    void (*tick)(void);
+    /* Priorities on top of the base ones (mutexes: their owners inherit their waiters'). */
+    void (*inherit)(void);
+} OsObjectKind;
+WmResult os_objects_attach(const WmPart* part);
+extern const OsObjectKind os_queue_kind, os_mutex_kind, os_semaphore_kind, os_event_group_kind, os_timer_kind;
+
+#define OS_KIND(type) g_os.kinds[(type) - OS_OBJECT_QUEUE]
 
 struct OsQueue
 {
@@ -277,8 +321,8 @@ typedef struct OsState
     /* The objects of each kind, OS_OBJECT_QUEUE to OS_OBJECT_TIMER (OS_OBJECTS), and the id the next one gets. */
     OsObject* objects[OS_OBJECT_TIMER - OS_OBJECT_QUEUE + 1];
     uint32_t next_id[OS_OBJECT_TIMER - OS_OBJECT_QUEUE + 1];
-    /* The tables of imports added, in order (os_import_add); the first is the kernel's own. */
-    OsImports* imports;
+    /* The kinds of objects that came in (OS_KIND): their hooks, their calls for programs. */
+    const OsObjectKind* kinds[OS_OBJECT_TIMER - OS_OBJECT_QUEUE + 1];
     /* The file system, once one is mounted (OsFsHooks). */
     const OsFsHooks* fs;
     /* Paging and swapping, once a page store is set (OsPageHooks). */
@@ -291,7 +335,6 @@ typedef struct OsState
     const struct OsProfileHooks* profile;
     const OsLoader* loaders[OS_MAX_LOADERS];
     uint32_t loader_count;
-    OsClockPort clock_port;
     uint32_t tick_ms;
     uint64_t tick_ms_extended;
     uint32_t last_time_update_ms;
@@ -303,7 +346,6 @@ typedef struct OsState
     uint32_t timer_count;
     /* Result slot of the import running now, between its begin and end. */
     uint32_t* import_return_slot;
-    OsOutputPort output_port;
     uint8_t initialized;
     uint8_t time_update_initialized;
     uint8_t preempt_requested;
@@ -518,9 +560,34 @@ struct HwGuestKept
     uint8_t data[];
 };
 
+/* ---- What the kernel's parts attach (os.h, fs.h: OsClockPort, OsMount, ... say what each does) --------------- */
+
+typedef struct OsFsTar
+{
+    const uint8_t* image;
+    uint32_t size;
+} OsFsTar;
+
+OsStatus os_loader_add(const OsLoader* loader);
+void os_processes_add(void);
+OsStatus os_profile_add(OsProfile* profile);
+OsStatus os_page_store_set(const OsPageStore* store);
+OsStatus os_page_store_add(const OsPageStore* store, uint32_t priority);
+OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
+OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority);
+OsStatus os_output_port_set(const OsOutputPort* port);
+OsStatus os_clock_port_set(const OsClockPort* port);
+void os_clock_port_clear(void);
+OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context);
+OsStatus os_fs_unmount(const char* path);
+OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size);
+extern const OsFsDriver os_fs_tar_driver;
+
 /* ---- os.c: the kernel's start and the imports programs link to ------------------------------------------- */
 extern const char os_exit_trap[];
 extern OsState g_os;
+/* The clock port listed (it stays while attached), or an empty one: never NULL (sched.c). */
+extern const OsClockPort* g_clock_port;
 WmResult os_resolve_import(void* context, const char* module, uint32_t module_length, const char* name,
                            uint32_t name_length, uint8_t kind, WmExtern* out);
 WmResult os_loader_host_import(void* context, const WmModule* importing, const char* module, uint32_t module_length,
@@ -553,13 +620,34 @@ OsStatus os_task_get_memory_address(
 int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t bytes);
 
 /* ---- error.c: errors ------------------------------------------------------------------------------------- */
+WmResult os_part_result(OsStatus status);
 void os_task_record_error(OsTaskHandle task);
 OsStatus os_wasm_snapshot_result_to_status(WmResult result);
 void os_clear_last_error(void);
 void os_set_last_error(OsTaskHandle task, const char* phase, WmResult result, OsStatus status);
 OsStatus os_wasm_result_to_status(WmResult result);
 
+/* ---- abi.c: handles and the interfaces programs import ------------------------------------------------- */
+typedef struct OsAbiHandle
+{
+    OsObjectType type;
+    uint32_t id;
+    /* For OS_OBJECT_DRIVER. */
+    const HwDriver* driver;
+} OsAbiHandle;
+int32_t os_abi_handle_new(OsObjectType type, uint32_t id);
+OsAbiHandle* os_abi_handle_get(int32_t handle, OsObjectType type);
+int32_t os_abi_handle_or_release(OsObjectType type, uint32_t id);
+int32_t os_abi_open_named(OsObjectType type, const char* name, uint32_t length, uint32_t* out_id);
+int32_t os_abi_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t length);
+
 /* ---- object.c: named objects ----------------------------------------------------------------------------- */
+void os_kind_add(const OsObjectKind* kind);
+void os_kinds_free_all(void);
+void os_kinds_release(OsTaskHandle task);
+void os_kinds_forget(OsTaskHandle task);
+uint8_t os_kinds_hold(OsTaskHandle task);
+void os_kinds_tick(void);
 void os_object_add(OsObjectType kind, OsObject* object);
 void os_object_remove(OsObjectType kind, OsObject* object);
 OsObject* os_object_get(OsObjectType kind, uint32_t id);
@@ -602,6 +690,7 @@ void os_task_free(OsTaskHandle task);
 int os_task_is_in_list(OsTaskHandle task);
 uint8_t os_task_is_dead(OsTaskHandle task);
 void os_recalculate_task_counters(void);
+void os_task_priorities(void);
 void os_task_free_return_values(OsTaskHandle task);
 void os_set_task_dead(OsTaskHandle task);
 void os_record_task_exit(OsTaskHandle task, OsTaskExitReason reason, uint32_t code);
@@ -641,8 +730,6 @@ void os_queue_free_all(void);
 
 /* ---- mutex.c: mutexes ------------------------------------------------------------------------------------ */
 void os_mutex_free_all(void);
-void os_recompute_task_priorities(void);
-void os_release_task_mutexes(OsTaskHandle task);
 
 /* ---- semaphore.c: semaphores ----------------------------------------------------------------------------- */
 void os_semaphore_free_all(void);
@@ -652,8 +739,6 @@ void os_event_group_free_all(void);
 
 /* ---- timer.c: software timers ---------------------------------------------------------------------------- */
 void os_timer_free_all(void);
-void os_timer_delete_for_task(OsTaskHandle task);
-void os_process_timers(void);
 
 /* ---- snapshot.c: snapshots and swapping a task out ------------------------------------------------------- */
 uint8_t os_task_snapshot_is_busy(OsTaskHandle task);

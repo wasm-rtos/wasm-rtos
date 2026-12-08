@@ -1,6 +1,8 @@
 /* Software timers: one-shot or periodic; at expiry they notify a task or count (os_process_timers). */
 #include "os_kernel.h"
 
+#define WR_TIMER_PERIODIC 1U
+
 static OsTimerHandle os_timer_allocate(void);
 
 OsStatus os_timer_create(
@@ -44,6 +46,7 @@ OsStatus os_timer_create(
     timer->notify_value = notify_value;
     timer->notify_action = notify_action;
     timer->auto_reload = auto_reload ? 1U : 0U;
+    os_kind_add(&os_timer_kind);
     os_object_add(OS_OBJECT_TIMER, &timer->object);
     ++g_os.timer_count;
     *out_timer = timer;
@@ -187,7 +190,7 @@ void os_timer_free_all(void)
     os_objects_free(OS_OBJECT_TIMER, os_object_free);
 }
 
-void os_timer_delete_for_task(OsTaskHandle task)
+static void os_timer_delete_for_task(OsTaskHandle task)
 {
     OsTimerHandle timer = (OsTimerHandle)OS_OBJECTS(OS_OBJECT_TIMER);
 
@@ -211,7 +214,7 @@ void os_timer_delete_for_task(OsTaskHandle task)
     os_clock_rearm();
 }
 
-void os_process_timers(void)
+static void os_process_timers(void)
 {
     OsTimerHandle timer = (OsTimerHandle)OS_OBJECTS(OS_OBJECT_TIMER);
 
@@ -287,6 +290,7 @@ OsStatus os_timer_create_counting(OsTimerHandle* out_timer, uint32_t period_ms, 
     timer->period_ms = period_ms;
     timer->auto_reload = auto_reload ? 1U : 0U;
     timer->counting = 1U;
+    os_kind_add(&os_timer_kind);
     os_object_add(OS_OBJECT_TIMER, &timer->object);
     ++g_os.timer_count;
     *out_timer = timer;
@@ -305,3 +309,119 @@ uint32_t os_timer_take_expirations(OsTimerHandle timer)
     timer->expirations = 0U;
     return expirations;
 }
+
+/* ---- The timer interface for programs ---------------------------------------------------------------------- */
+
+static OsTimerHandle os_abi_timer(int32_t handle)
+{
+    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_TIMER);
+    return entry != NULL ? os_timer_find_by_id(entry->id) : NULL;
+}
+
+static OS_HOST_FUNCTION(os_abi_timer_create)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(uint32_t, period_ms);
+    OS_HOST_ARG(uint32_t, flags);
+    OsTimerHandle timer = NULL;
+    OsStatus status = OS_STATUS_OK;
+    OS_ABI_UNUSED();
+
+    if ((flags & ~WR_TIMER_PERIODIC) != 0U)
+    {
+        OS_HOST_RETURN(-WR_EINVAL);
+    }
+    status = os_timer_create_counting(&timer, period_ms, (flags & WR_TIMER_PERIODIC) != 0U);
+    if (status != OS_STATUS_OK)
+    {
+        OS_HOST_RETURN(hw_abi_error(status));
+    }
+    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_TIMER, os_timer_get_id(timer), NULL, 0U));
+}
+
+static OS_HOST_FUNCTION(os_abi_timer_start)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OsTimerHandle timer = os_abi_timer(handle);
+    OS_ABI_UNUSED();
+
+    OS_HOST_RETURN(timer != NULL ? hw_abi_error(os_timer_start(timer)) : -WR_EBADH);
+}
+
+static OS_HOST_FUNCTION(os_abi_timer_stop)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OsTimerHandle timer = os_abi_timer(handle);
+    OS_ABI_UNUSED();
+
+    OS_HOST_RETURN(timer != NULL ? hw_abi_error(os_timer_stop(timer)) : -WR_EBADH);
+}
+
+static OS_HOST_FUNCTION(os_abi_timer_set_period)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OS_HOST_ARG(uint32_t, period_ms);
+    OsTimerHandle timer = os_abi_timer(handle);
+    OS_ABI_UNUSED();
+
+    OS_HOST_RETURN(timer != NULL ? hw_abi_error(os_timer_change_period(timer, period_ms)) : -WR_EBADH);
+}
+
+static OS_HOST_FUNCTION(os_abi_timer_read)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OsTimerHandle timer = os_abi_timer(handle);
+    uint32_t expirations = 0U;
+    OS_ABI_UNUSED();
+
+    if (timer == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    expirations = os_timer_take_expirations(timer);
+    OS_HOST_RETURN((int32_t)(expirations > 0x7FFFFFFFU ? 0x7FFFFFFFU : expirations));
+}
+
+static const OsAbiCall g_timer_calls[] =
+{
+    { "create", "i(ii)", os_abi_timer_create, 0U },
+    { "start", "i(i)", os_abi_timer_start, 0U },
+    { "stop", "i(i)", os_abi_timer_stop, 0U },
+    { "set-period", "i(ii)", os_abi_timer_set_period, 0U },
+    { "read", "i(i)", os_abi_timer_read, 0U },
+};
+
+static void os_timer_remove(OsObject* object)
+{
+    os_timer_delete((OsTimerHandle)object);
+}
+
+static uint8_t os_timer_ready(const OsObject* object)
+{
+    return ((const struct OsTimer*)object)->expirations > 0U;
+}
+
+/* Whether a timer is aimed at the task: a snapshot of it waits. */
+static uint8_t os_timer_holds(OsTaskHandle task)
+{
+    OsTimerHandle timer = NULL;
+
+    for (OS_EACH(timer, OS_OBJECT_TIMER))
+    {
+        if (timer->target_task == task)
+        {
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+const OsObjectKind os_timer_kind = {
+    {"timers", os_objects_attach, NULL}, OS_OBJECT_TIMER, {"timer", g_timer_calls, (uint32_t)(sizeof(g_timer_calls) / sizeof(g_timer_calls[0]))},
+    os_object_free, os_timer_remove, os_timer_ready, NULL, os_timer_delete_for_task, os_timer_holds, os_process_timers, NULL,
+};
+const WmPart os_timers = &os_timer_kind.part_kind;

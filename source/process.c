@@ -440,3 +440,15 @@ uint32_t os_current_parent_id(void)
     return g_os.current_task != NULL && g_os.current_task->process != NULL ? g_os.current_task->process->parent_id
                                                                           : 0U;
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+static WmResult os_processes_attach(const WmPart* part)
+{
+    (void)part;
+    os_processes_add();
+    return NULL;
+}
+
+static const WmPartKind os_processes_kind = {"processes", os_processes_attach, NULL};
+const WmPart os_processes = &os_processes_kind;

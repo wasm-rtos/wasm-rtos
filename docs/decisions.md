@@ -2409,3 +2409,65 @@ os_profile_report(line, NULL);      /* the period since the last report, one lin
   the slices timed; a second report has nothing. Broken on purpose
   (slices not timed): it fails.
 - On an ESP32 with the display, the report above, every two seconds.
+
+## 23. A system is a list of parts
+
+**Decided (2026-12-05), built.** Before 1.0 the user wanted every piece
+one that can be put in or left out, native or a `.wasm`, statically or
+at run time, "like Lego bricks", and chose a list over a call for each
+(«реально лучше чем add»). The engine's decision 35 defines the part;
+this is the kernel's side. The user accepted the mechanism's cost («за
+возможность добавлять динамически и не динамически конечно добавляем»)
+and chose one model: the calls a part replaces leave the public API.
+
+### Problem
+
+Decision 20 added what programs import by a call; the rest came the same
+way: `os_clock_port_set`, `os_output_port_set`, `os_loader_add`,
+`os_processes_add`, `os_profile_add`, `os_fs_mount`, `os_page_store_set`
+and `_add`, `os_code_store_add`, `os_import_add`, each board's dozens of
+`hw_*` calls. A host's start was a sequence of calls whose order mattered,
+and the kernel named every kind of object in its scheduler, its waits,
+its shutdown and its save.
+
+### Decision
+
+- **`os_init(parts, count)`**: the kernel, then the host's list in order,
+  then the kernel's own interfaces (asked first by programs) and its
+  limit on what stores hold (after the list: an allocator in it comes
+  first). Each part is a constant structure whose first field is its kind
+  (or the kind alone), the list pointers to them; no macros (the engine's
+  decision 35: the user turned down `OS_CLOCK(...)` and the like). An error
+  shuts the kernel down again; `wm_part_failed` names the part.
+  `os_shutdown` detaches every part, the last first.
+- **The kernel's kinds**, each in its topic's file: `OsClockPort`
+  (`sched.c`), `OsOutputPort`, `OsLoader` (`os.c`), `os_processes`
+  (`process.c`), `OsProfile` (`profile.c`), `OsMount` (`fs.c`), `OsTar`
+  (`tar.c`), `OsPageStore` (`page.c`), `OsCompressedStore`
+  (`compress.c`), `OsCodeStore` (`code.c`), and the objects: `os_queues`,
+  `os_mutexes`, `os_semaphores`, `os_events`, `os_timers` (a kind of
+  object's own part kind is its first field, so one attach serves all
+  five), all five as `os_all_objects` (`parts.c`). The engine's parts the
+  kernel needs inside (the pager, the frame pool, code images, the
+  profile) it attaches itself.
+- **Objects by kind**: a kind of object carries what the kernel used to
+  switch on (release, tick, the wait's readiness, holding for a snapshot,
+  priority inheritance for mutexes); the kernel walks the kinds attached
+  and names none. A program that imports calls of a kind not listed gets
+  calls that answer `-WR_EUNSUPPORTED`.
+- **Host functions**: the engine's tables (`WmHostImports`), so the
+  kernel, the devices and a host give them the same way.
+
+### Cost
+
+- Xtensa: a build without objects 48956 → 40724 bytes (8.2 KB less);
+  with all of them 49744 (+788 bytes, the mechanism, 1.6%), 8 bytes more
+  RAM; queues and mutexes as fast as before.
+- AVR (mini-os, Mega): 632 bytes of flash, 92 of RAM.
+
+### Checks
+
+- wasm-rtos-tests on lists everywhere, six gcc configurations with
+  `-Werror`; `page_stores` attaches the first store from the list and a
+  second later.
+

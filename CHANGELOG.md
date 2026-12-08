@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **A system is a list of parts** (decision 23; the engine's decision 35):
+  `os_init(parts, count)` takes everything a host used to add by a call,
+  as constant structures whose first field is their kind and a list of
+  pointers to them — the objects programs share (`os_all_objects`, or
+  `os_queues`, `os_mutexes`, `os_semaphores`, `os_events`, `os_timers`),
+  `os_wasi`, `os_processes`, `OsClockPort`, `OsOutputPort`, `OsLoader`,
+  `OsProfile`, `OsMount`, `OsTar`, `OsPageStore` and `OsCodeStore` (with a
+  priority), `OsCompressedStore`, the engine's and the board's parts, and
+  tables of host functions (`WmHostImports`, which replace `OsImports` and
+  `os_import_add`). The calls they replace are no longer public. Each kind
+  lives in its topic's file; the kernel knows no kind by name (the kinds
+  of objects bring their own release, tick, wait and save). Xtensa: a
+  build without objects 8.2 KB smaller; with all of them 788 bytes larger
+  (the mechanism), 8 bytes more RAM.
+
 - **Kernel objects share what they have in common** (no change in
   behavior or in the saved system's format): a queue, mutex, semaphore,
   event group and timer each start with `OsObject` (id, name, holds, place

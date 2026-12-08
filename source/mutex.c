@@ -14,7 +14,7 @@ OsStatus os_mutex_create(OsMutexHandle* out_mutex)
 
     if (!g_os.initialized)
     {
-        OsStatus status = os_init();
+        OsStatus status = os_init(NULL, 0U);
         if (status != OS_STATUS_OK)
         {
             return status;
@@ -27,6 +27,7 @@ OsStatus os_mutex_create(OsMutexHandle* out_mutex)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
+    os_kind_add(&os_mutex_kind);
     os_object_add(OS_OBJECT_MUTEX, &mutex->object);
     *out_mutex = mutex;
     return OS_STATUS_OK;
@@ -53,7 +54,7 @@ void os_mutex_delete(OsMutexHandle mutex)
     mutex->owner = NULL;
     os_object_remove(OS_OBJECT_MUTEX, &mutex->object);
     os_object_free(&mutex->object);
-    os_recompute_task_priorities();
+    os_task_priorities();
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
 }
@@ -128,7 +129,7 @@ OsStatus os_mutex_lock(OsMutexHandle mutex, uint32_t timeout_ms)
         return status;
     }
 
-    os_recompute_task_priorities();
+    os_task_priorities();
     return OS_STATUS_OK;
 }
 
@@ -159,7 +160,7 @@ OsStatus os_mutex_unlock(OsMutexHandle mutex)
         os_complete_task_wait(waiter, OS_STATUS_OK, 0U);
     }
 
-    os_recompute_task_priorities();
+    os_task_priorities();
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
     return OS_STATUS_OK;
@@ -185,19 +186,12 @@ void os_mutex_free_all(void)
     os_objects_free(OS_OBJECT_MUTEX, os_object_free);
 }
 
-void os_recompute_task_priorities(void)
+/* Owners of mutexes inherit the priority of tasks waiting for them, along chains (os_task_priorities). */
+static void os_mutex_inherit(void)
 {
     OsTaskHandle task = NULL;
     uint32_t pass = 0U;
     uint8_t changed = 0U;
-
-    for (task = g_os.task_list; task != NULL; task = task->next)
-    {
-        if (task->state != OS_TASK_DEAD)
-        {
-            task->priority = task->base_priority;
-        }
-    }
 
     do
     {
@@ -228,7 +222,7 @@ void os_recompute_task_priorities(void)
     } while (changed && pass < g_os.task_count);
 }
 
-void os_release_task_mutexes(OsTaskHandle task)
+static void os_release_task_mutexes(OsTaskHandle task)
 {
     OsMutexHandle mutex = NULL;
 
@@ -250,7 +244,7 @@ void os_release_task_mutexes(OsTaskHandle task)
         }
     }
 
-    os_recompute_task_priorities();
+    os_task_priorities();
     os_preempt_for_higher_priority_ready_task();
 }
 
@@ -258,3 +252,88 @@ OsStatus os_mutex_set_name(OsMutexHandle mutex, const char* name)
 {
     return os_object_set_name(OS_OBJECT_MUTEX, os_mutex_get_id(mutex), name);
 }
+
+/* ---- The sync interface for programs ---------------------------------------------------------------------- */
+
+static OS_HOST_FUNCTION(os_abi_mutex_create)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(uint32_t, name_address);
+    OS_HOST_ARG(uint32_t, name_length);
+    const char* name = NULL;
+    char name_storage[HW_ABI_NAME_MAX];
+    OsMutexHandle mutex = NULL;
+    uint32_t id = 0U;
+    int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
+    OsStatus status = OS_STATUS_OK;
+    OS_ABI_UNUSED();
+
+    if (result < 0)
+    {
+        OS_HOST_RETURN(result);
+    }
+    if (os_abi_open_named(OS_OBJECT_MUTEX, name, name_length, &id))
+    {
+        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_MUTEX, id));
+    }
+    status = os_mutex_create(&mutex);
+    if (status != OS_STATUS_OK)
+    {
+        OS_HOST_RETURN(hw_abi_error(status));
+    }
+    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_MUTEX, os_mutex_get_id(mutex), name, name_length));
+}
+
+static OS_HOST_FUNCTION(os_abi_mutex_lock)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OS_HOST_ARG(uint32_t, timeout_ms);
+    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_MUTEX);
+    OsStatus status = OS_STATUS_OK;
+    OS_ABI_UNUSED();
+
+    if (entry == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
+    {
+        OS_HOST_RETURN(-WR_EFAULT);
+    }
+    status = os_mutex_lock(os_mutex_find_by_id(entry->id), timeout_ms);
+    *raw_return = hw_abi_error(status);
+    return os_guest_end();
+}
+
+static OS_HOST_FUNCTION(os_abi_mutex_unlock)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_MUTEX);
+    OS_ABI_UNUSED();
+
+    if (entry == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    OS_HOST_RETURN(hw_abi_error(os_mutex_unlock(os_mutex_find_by_id(entry->id))));
+}
+
+static const OsAbiCall g_mutex_calls[] =
+{
+    { "mutex-create", "i(ii)", os_abi_mutex_create, 0U },
+    { "mutex-lock", "i(ii)", os_abi_mutex_lock, 0U },
+    { "mutex-unlock", "i(i)", os_abi_mutex_unlock, 0U },
+};
+
+static void os_mutex_remove(OsObject* object)
+{
+    os_mutex_delete((OsMutexHandle)object);
+}
+
+const OsObjectKind os_mutex_kind = {
+    {"mutexes", os_objects_attach, NULL}, OS_OBJECT_MUTEX, {"sync", g_mutex_calls, (uint32_t)(sizeof(g_mutex_calls) / sizeof(g_mutex_calls[0]))},
+    os_object_free, os_mutex_remove, NULL, os_release_task_mutexes, NULL, NULL, NULL, os_mutex_inherit,
+};
+const WmPart os_mutexes = &os_mutex_kind.part_kind;

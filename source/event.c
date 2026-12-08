@@ -1,6 +1,11 @@
 /* Event groups: bits set and cleared; tasks wait for any or all of them. */
 #include "os_kernel.h"
 
+/* Event groups keep 24 bits so every value fits a non-negative i32. */
+#define OS_ABI_EVENT_BITS 0x00FFFFFFU
+#define WR_SYNC_EVENT_ALL 1U
+#define WR_SYNC_EVENT_CLEAR 2U
+
 static OsEventGroupHandle os_event_group_allocate(void);
 static uint8_t os_event_group_condition_met(
     uint32_t current_bits,
@@ -20,7 +25,7 @@ OsStatus os_event_group_create(OsEventGroupHandle* out_event_group)
 
     if (!g_os.initialized)
     {
-        OsStatus status = os_init();
+        OsStatus status = os_init(NULL, 0U);
         if (status != OS_STATUS_OK)
         {
             return status;
@@ -33,6 +38,7 @@ OsStatus os_event_group_create(OsEventGroupHandle* out_event_group)
     {
         return OS_STATUS_OUT_OF_MEMORY;
     }
+    os_kind_add(&os_event_group_kind);
     os_object_add(OS_OBJECT_EVENT_GROUP, &event_group->object);
     *out_event_group = event_group;
     return OS_STATUS_OK;
@@ -249,3 +255,147 @@ OsStatus os_event_group_set_name(OsEventGroupHandle event_group, const char* nam
 {
     return os_object_set_name(OS_OBJECT_EVENT_GROUP, os_event_group_get_id(event_group), name);
 }
+
+/* ---- The sync interface for programs ---------------------------------------------------------------------- */
+
+static OS_HOST_FUNCTION(os_abi_event_create)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(uint32_t, name_address);
+    OS_HOST_ARG(uint32_t, name_length);
+    const char* name = NULL;
+    char name_storage[HW_ABI_NAME_MAX];
+    OsEventGroupHandle event_group = NULL;
+    uint32_t id = 0U;
+    int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
+    OsStatus status = OS_STATUS_OK;
+    OS_ABI_UNUSED();
+
+    if (result < 0)
+    {
+        OS_HOST_RETURN(result);
+    }
+    if (os_abi_open_named(OS_OBJECT_EVENT_GROUP, name, name_length, &id))
+    {
+        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_EVENT_GROUP, id));
+    }
+    status = os_event_group_create(&event_group);
+    if (status != OS_STATUS_OK)
+    {
+        OS_HOST_RETURN(hw_abi_error(status));
+    }
+    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_EVENT_GROUP, os_event_group_get_id(event_group), name, name_length));
+}
+
+static OsEventGroupHandle os_abi_event(int32_t handle)
+{
+    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_EVENT_GROUP);
+    return entry != NULL ? os_event_group_find_by_id(entry->id) : NULL;
+}
+
+static OS_HOST_FUNCTION(os_abi_event_set)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OS_HOST_ARG(uint32_t, bits);
+    OsEventGroupHandle event_group = os_abi_event(handle);
+    OS_ABI_UNUSED();
+
+    if (event_group == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    if ((bits & ~OS_ABI_EVENT_BITS) != 0U)
+    {
+        OS_HOST_RETURN(-WR_EINVAL);
+    }
+    OS_HOST_RETURN((int32_t)os_event_group_set_bits(event_group, bits));
+}
+
+static OS_HOST_FUNCTION(os_abi_event_clear)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OS_HOST_ARG(uint32_t, bits);
+    OsEventGroupHandle event_group = os_abi_event(handle);
+    OS_ABI_UNUSED();
+
+    if (event_group == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    if ((bits & ~OS_ABI_EVENT_BITS) != 0U)
+    {
+        OS_HOST_RETURN(-WR_EINVAL);
+    }
+    OS_HOST_RETURN((int32_t)os_event_group_clear_bits(event_group, bits));
+}
+
+static OS_HOST_FUNCTION(os_abi_event_get)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OsEventGroupHandle event_group = os_abi_event(handle);
+    OS_ABI_UNUSED();
+
+    if (event_group == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    OS_HOST_RETURN((int32_t)os_event_group_get_bits(event_group));
+}
+
+static OS_HOST_FUNCTION(os_abi_event_wait)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OS_HOST_ARG(uint32_t, bits);
+    OS_HOST_ARG(uint32_t, flags);
+    OS_HOST_ARG(uint32_t, timeout_ms);
+    OsEventGroupHandle event_group = os_abi_event(handle);
+    OsStatus status = OS_STATUS_OK;
+    OS_ABI_UNUSED();
+
+    if (event_group == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    if (bits == 0U || (bits & ~OS_ABI_EVENT_BITS) != 0U ||
+        (flags & ~(WR_SYNC_EVENT_ALL | WR_SYNC_EVENT_CLEAR)) != 0U)
+    {
+        OS_HOST_RETURN(-WR_EINVAL);
+    }
+    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
+    {
+        OS_HOST_RETURN(-WR_EFAULT);
+    }
+    status = os_event_group_wait_bits(event_group, bits, (flags & WR_SYNC_EVENT_CLEAR) != 0U,
+                                      (flags & WR_SYNC_EVENT_ALL) != 0U, timeout_ms);
+    *raw_return = status == OS_STATUS_OK ? (int32_t)os_guest_last_wait_value() : hw_abi_error(status);
+    return os_guest_end();
+}
+
+static const OsAbiCall g_event_calls[] =
+{
+    { "event-create", "i(ii)", os_abi_event_create, 0U },
+    { "event-set", "i(ii)", os_abi_event_set, 0U },
+    { "event-clear", "i(ii)", os_abi_event_clear, 0U },
+    { "event-get", "i(i)", os_abi_event_get, 0U },
+    { "event-wait", "i(iiii)", os_abi_event_wait, 0U },
+};
+
+static void os_event_group_remove(OsObject* object)
+{
+    os_event_group_delete((OsEventGroupHandle)object);
+}
+
+static uint8_t os_event_group_ready(const OsObject* object)
+{
+    return ((const struct OsEventGroup*)object)->bits != 0U;
+}
+
+const OsObjectKind os_event_group_kind = {
+    {"event groups", os_objects_attach, NULL}, OS_OBJECT_EVENT_GROUP, {"sync", g_event_calls, (uint32_t)(sizeof(g_event_calls) / sizeof(g_event_calls[0]))},
+    os_object_free, os_event_group_remove, os_event_group_ready, NULL, NULL, NULL, NULL, NULL,
+};
+const WmPart os_events = &os_event_group_kind.part_kind;
