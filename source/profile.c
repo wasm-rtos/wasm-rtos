@@ -20,7 +20,7 @@ static uint32_t os_profile_vm_now(void* context)
     return g_profile->now();
 }
 
-static const WmProfile g_vm_profile = {NULL, os_profile_vm_now};
+static const WmProfile g_vm_profile = {&wm_profile, NULL, os_profile_vm_now};
 
 /* A host function an import was linked to, named by the first import of it. */
 static void os_profile_imported(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
@@ -105,7 +105,7 @@ OsStatus os_profile_add(OsProfile* profile)
     profile->run = 0U;
     profile->start = profile->now();
     g_profile = profile;
-    wm_set_profile(&g_vm_profile);
+    (void)wm_part_attach(&g_vm_profile.part);
     g_os.profile = &g_profile_hooks;
     return OS_STATUS_OK;
 }
@@ -201,3 +201,12 @@ void os_profile_report(void (*line)(void* context, const char* text), void* cont
     g_profile->run = 0U;
     g_profile->start = now;
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+static WmResult os_profile_attach(const WmPart* part)
+{
+    return os_part_result(os_profile_add((OsProfile*)(uintptr_t)part));
+}
+
+const WmPartKind os_profile = {"profile", os_profile_attach, NULL};

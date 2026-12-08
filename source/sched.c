@@ -21,7 +21,7 @@ OsStatus os_clock_port_set(const OsClockPort* port)
 
     if (!g_os.initialized)
     {
-        status = os_init();
+        status = os_init(NULL, 0U);
         if (status != OS_STATUS_OK)
         {
             return status;
@@ -29,19 +29,23 @@ OsStatus os_clock_port_set(const OsClockPort* port)
     }
 
     os_clock_port_clear();
-    g_os.clock_port = *port;
+    g_clock_port = port;
     g_os.time_update_initialized = 0U;
     return os_clock_poll();
 }
 
+/* No port: every function NULL, as a port cleared to zeros was. */
+static const OsClockPort os_no_clock_port;
+const OsClockPort* g_clock_port = &os_no_clock_port;
+
 void os_clock_port_clear(void)
 {
-    if (g_os.clock_wakeup_armed && g_os.clock_port.cancel_wakeup != NULL)
+    if (g_os.clock_wakeup_armed && g_clock_port->cancel_wakeup != NULL)
     {
-        g_os.clock_port.cancel_wakeup(g_os.clock_port.context);
+        g_clock_port->cancel_wakeup(g_clock_port->context);
     }
 
-    memset(&g_os.clock_port, 0, sizeof(g_os.clock_port));
+    g_clock_port = &os_no_clock_port;
     g_os.clock_wakeup_armed = 0U;
     g_os.clock_armed_tick_ms = 0U;
     g_os.time_update_initialized = 0U;
@@ -56,12 +60,12 @@ OsStatus os_clock_poll(void)
         return OS_STATUS_ERROR;
     }
 
-    if (g_os.clock_port.now_ms == NULL)
+    if (g_clock_port->now_ms == NULL)
     {
         return OS_STATUS_UNSUPPORTED;
     }
 
-    now_ms = g_os.clock_port.now_ms(g_os.clock_port.context);
+    now_ms = g_clock_port->now_ms(g_clock_port->context);
     return os_update_time_ms(now_ms);
 }
 
@@ -79,9 +83,9 @@ OsStatus os_clock_wakeup(void)
 
 uint8_t os_clock_is_tickless(void)
 {
-    return g_os.clock_port.now_ms != NULL &&
-           g_os.clock_port.arm_wakeup != NULL &&
-           g_os.clock_port.cancel_wakeup != NULL;
+    return g_clock_port->now_ms != NULL &&
+           g_clock_port->arm_wakeup != NULL &&
+           g_clock_port->cancel_wakeup != NULL;
 }
 
 void os_tick(uint32_t milliseconds)
@@ -96,7 +100,7 @@ OsStatus os_update_time_ms(uint32_t now_ms)
 
     if (!g_os.initialized)
     {
-        status = os_init();
+        status = os_init(NULL, 0U);
         if (status != OS_STATUS_OK)
         {
             return status;
@@ -205,7 +209,7 @@ OsStatus os_schedule(void)
         g_os.page->poll();
     }
 
-    if (g_os.clock_port.now_ms != NULL)
+    if (g_clock_port->now_ms != NULL)
     {
         (void)os_clock_poll();
     }
@@ -460,7 +464,7 @@ void os_cancel_task_wait(OsTaskHandle task, OsStatus status)
     }
 
     os_complete_task_wait(task, status, 0U);
-    os_recompute_task_priorities();
+    os_task_priorities();
 }
 
 void os_clear_task_wait(OsTaskHandle task)
@@ -565,7 +569,7 @@ static void os_write_wait_return(OsTaskHandle task, uint32_t value)
 static void os_update_time_events(void)
 {
     g_os.processing_time_events = 1U;
-    os_process_timers();
+    os_kinds_tick();
     hw_drivers_time();
     os_update_waiting_tasks();
     g_os.processing_time_events = 0U;
@@ -603,7 +607,7 @@ static void os_update_waiting_tasks(void)
         }
     }
 
-    os_recompute_task_priorities();
+    os_task_priorities();
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
 }
@@ -626,7 +630,7 @@ static void os_advance_tick_ms(uint32_t milliseconds)
 
 OsStatus os_sync_clock_before_deadline(void)
 {
-    if (g_os.clock_port.now_ms == NULL || g_os.processing_time_events)
+    if (g_clock_port->now_ms == NULL || g_os.processing_time_events)
     {
         return OS_STATUS_OK;
     }
@@ -639,8 +643,8 @@ void os_clock_rearm(void)
     uint32_t delay_ms = OS_WAIT_FOREVER;
     uint32_t target_tick_ms = 0U;
 
-    if (g_os.clock_port.arm_wakeup == NULL ||
-        g_os.clock_port.cancel_wakeup == NULL)
+    if (g_clock_port->arm_wakeup == NULL ||
+        g_clock_port->cancel_wakeup == NULL)
     {
         return;
     }
@@ -655,7 +659,7 @@ void os_clock_rearm(void)
     {
         if (g_os.clock_wakeup_armed)
         {
-            g_os.clock_port.cancel_wakeup(g_os.clock_port.context);
+            g_clock_port->cancel_wakeup(g_clock_port->context);
             g_os.clock_wakeup_armed = 0U;
             g_os.clock_armed_tick_ms = 0U;
         }
@@ -671,12 +675,12 @@ void os_clock_rearm(void)
 
     if (g_os.clock_wakeup_armed)
     {
-        g_os.clock_port.cancel_wakeup(g_os.clock_port.context);
+        g_clock_port->cancel_wakeup(g_clock_port->context);
     }
 
     g_os.clock_wakeup_armed = 1U;
     g_os.clock_armed_tick_ms = target_tick_ms;
-    g_os.clock_port.arm_wakeup(g_os.clock_port.context, delay_ms);
+    g_clock_port->arm_wakeup(g_clock_port->context, delay_ms);
 }
 
 /* Fuel the slice that just ended spent: what it got, less what is left or was taken back. */
@@ -869,26 +873,6 @@ uint8_t os_wait_target_ready(const OsWaitTarget* target)
 {
     switch (target->type)
     {
-        case OS_OBJECT_QUEUE:
-        {
-            OsQueueHandle queue = os_queue_find_by_id(target->id);
-            return queue != NULL && queue->count > 0U;
-        }
-        case OS_OBJECT_SEMAPHORE:
-        {
-            OsSemaphoreHandle semaphore = os_semaphore_find_by_id(target->id);
-            return semaphore != NULL && semaphore->count > 0U;
-        }
-        case OS_OBJECT_EVENT_GROUP:
-        {
-            OsEventGroupHandle event_group = os_event_group_find_by_id(target->id);
-            return event_group != NULL && event_group->bits != 0U;
-        }
-        case OS_OBJECT_TIMER:
-        {
-            OsTimerHandle timer = os_timer_find_by_id(target->id);
-            return timer != NULL && timer->expirations > 0U;
-        }
         case OS_OBJECT_TASK:
         {
             OsTaskHandle task = os_task_find_by_id(target->id);
@@ -897,7 +881,11 @@ uint8_t os_wait_target_ready(const OsWaitTarget* target)
         case OS_OBJECT_DRIVER:
             return target->driver->ready != NULL && target->driver->ready(target->id);
         default:
-            return 0U;
+        {
+            /* An object of a kind that came in, if it can be waited for. */
+            const OsObject* object = os_object_get(target->type, target->id);
+            return object != NULL && OS_KIND(target->type)->ready != NULL && OS_KIND(target->type)->ready(object);
+        }
     }
 }
 
@@ -1165,3 +1153,19 @@ OsTaskHandle os_select_waiter(OsTaskWaitType wait_type, const void* object)
 
     return selected;
 }
+
+/* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
+
+static WmResult os_clock_attach(const WmPart* part)
+{
+    return os_part_result(os_clock_port_set((const OsClockPort*)part));
+}
+
+static WmResult os_clock_detach(const WmPart* part)
+{
+    (void)part;
+    os_clock_port_clear();
+    return NULL;
+}
+
+const WmPartKind os_clock_port = {"clock port", os_clock_attach, os_clock_detach};

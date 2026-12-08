@@ -26,8 +26,8 @@ the stack (its CI checks it).
 ## Clock
 
 Time is the kernel's only platform dependency, and the kernel contains no
-platform code. Give it a millisecond clock through a clock port, or drive time
-yourself with `os_tick()` / `os_update_time_ms()`:
+platform code. Give it a millisecond clock through a clock port, a part of
+the list `os_init` takes, or drive time yourself with `os_tick()` / `os_update_time_ms()`:
 
 ```c
 #include "wasm-rtos/os.h"
@@ -38,13 +38,15 @@ static uint32_t board_now_ms(void* context)
     return board_millis(); /* your monotonic millisecond counter */
 }
 
+static const OsClockPort clock = { &os_clock_port, board_now_ms, NULL, NULL, NULL };
+static const WmPart* const system_parts[] = { &clock.part };
+
 int run_program(uint8_t* wasm, uint32_t size)
 {
-    OsClockPort clock = { board_now_ms, NULL, NULL, NULL };
     OsTaskHandle task = NULL;
 
-    os_init();
-    os_clock_port_set(&clock);
+    if (os_init(system_parts, WM_COUNT(system_parts)) != OS_STATUS_OK)
+        return -1;
     if (os_task_create(&task, wasm, size, NULL, "app", 0, OS_TASK_PRIORITY_NORMAL) != OS_STATUS_OK)
         return -1;
 
@@ -108,8 +110,8 @@ only read leaves RAM again for free, as one never written leaves as zeros.
 A port's buffer stays in RAM while the port works on it.
 
 ```c
-static const OsPageStore store = { sd_card, 256, 24, frame_write, frame_read };
-os_page_store_set(&store);     /* 1 MiB on the card, 96 KiB of RAM for frames */
+/* in the list: 1 MiB on the card, 96 KiB of RAM for frames */
+static const OsPageStore store = { &os_page_store, 0, sd_card, 256, 24, frame_write, frame_read };
 ```
 
 On an ESP32 with about 250 KiB of free heap, a program with 640 KiB of
@@ -122,15 +124,14 @@ the kernel answers what they mean here: kernel time for every clock, a
 sleep that blocks only the calling task, and the output port below.
 
 What programs write to stdout and stderr goes to the C library's `stdout`
-and `stderr` unless the platform installs an output port. Its `write` gets
+and `stderr` unless the platform lists an output port. Its `write` gets
 the id of the task that wrote, so the platform can keep a log per program,
 send everything to a UART, or both. Output is a byte stream: a line may
 arrive in several pieces.
 
 ```c
 static void uart_output(void* context, uint32_t task_id, uint32_t fd, const void* data, uint32_t size);
-static const OsOutputPort output = { NULL, uart_output };
-os_output_port_set(&output);
+static const OsOutputPort output = { &os_output_port, NULL, uart_output };   /* in the list */
 ```
 
 `os_task_get_fuel_used` tells how much interpreter work a task has done. It

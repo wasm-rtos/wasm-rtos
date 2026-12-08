@@ -1797,7 +1797,7 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
     free(links.lost);
     free(links.lost_status);
     free(stream.devices);
-    os_recompute_task_priorities();
+    os_task_priorities();
     os_recalculate_task_counters();
 
     /* The clock goes on from where it was, plus the sleep: what fell due is delivered now. */

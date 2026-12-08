@@ -18,7 +18,7 @@ OsStatus os_semaphore_create(
 
     if (!g_os.initialized)
     {
-        OsStatus status = os_init();
+        OsStatus status = os_init(NULL, 0U);
         if (status != OS_STATUS_OK)
         {
             return status;
@@ -33,6 +33,7 @@ OsStatus os_semaphore_create(
     }
     semaphore->max_count = max_count;
     semaphore->count = initial_count;
+    os_kind_add(&os_semaphore_kind);
     os_object_add(OS_OBJECT_SEMAPHORE, &semaphore->object);
     *out_semaphore = semaphore;
     return OS_STATUS_OK;
@@ -197,3 +198,104 @@ OsStatus os_semaphore_set_name(OsSemaphoreHandle semaphore, const char* name)
 {
     return os_object_set_name(OS_OBJECT_SEMAPHORE, os_semaphore_get_id(semaphore), name);
 }
+
+/* ---- The sync interface for programs ---------------------------------------------------------------------- */
+
+static OS_HOST_FUNCTION(os_abi_semaphore_create)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(uint32_t, name_address);
+    OS_HOST_ARG(uint32_t, name_length);
+    OS_HOST_ARG(uint32_t, max_count);
+    OS_HOST_ARG(uint32_t, initial_count);
+    const char* name = NULL;
+    char name_storage[HW_ABI_NAME_MAX];
+    OsSemaphoreHandle semaphore = NULL;
+    uint32_t id = 0U;
+    int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
+    OsStatus status = OS_STATUS_OK;
+    OS_ABI_UNUSED();
+
+    if (result < 0)
+    {
+        OS_HOST_RETURN(result);
+    }
+    if (max_count == 0U || initial_count > max_count || max_count > 0x7FFFFFFFU)
+    {
+        OS_HOST_RETURN(-WR_EINVAL);
+    }
+    if (os_abi_open_named(OS_OBJECT_SEMAPHORE, name, name_length, &id))
+    {
+        if (os_semaphore_get_max_count(os_semaphore_find_by_id(id)) != max_count)
+        {
+            os_object_release(OS_OBJECT_SEMAPHORE, id);
+            OS_HOST_RETURN(-WR_EMISMATCH);
+        }
+        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_SEMAPHORE, id));
+    }
+    status = os_semaphore_create(&semaphore, max_count, initial_count);
+    if (status != OS_STATUS_OK)
+    {
+        OS_HOST_RETURN(hw_abi_error(status));
+    }
+    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_SEMAPHORE, os_semaphore_get_id(semaphore), name, name_length));
+}
+
+static OS_HOST_FUNCTION(os_abi_semaphore_take)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OS_HOST_ARG(uint32_t, timeout_ms);
+    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_SEMAPHORE);
+    OsStatus status = OS_STATUS_OK;
+    OS_ABI_UNUSED();
+
+    if (entry == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
+    {
+        OS_HOST_RETURN(-WR_EFAULT);
+    }
+    status = os_semaphore_take(os_semaphore_find_by_id(entry->id), timeout_ms);
+    *raw_return = hw_abi_error(status);
+    return os_guest_end();
+}
+
+static OS_HOST_FUNCTION(os_abi_semaphore_give)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_SEMAPHORE);
+    OS_ABI_UNUSED();
+
+    if (entry == NULL)
+    {
+        OS_HOST_RETURN(-WR_EBADH);
+    }
+    OS_HOST_RETURN(hw_abi_error(os_semaphore_give(os_semaphore_find_by_id(entry->id))));
+}
+
+static const OsAbiCall g_semaphore_calls[] =
+{
+    { "semaphore-create", "i(iiii)", os_abi_semaphore_create, 0U },
+    { "semaphore-take", "i(ii)", os_abi_semaphore_take, 0U },
+    { "semaphore-give", "i(i)", os_abi_semaphore_give, 0U },
+};
+
+static void os_semaphore_remove(OsObject* object)
+{
+    os_semaphore_delete((OsSemaphoreHandle)object);
+}
+
+static uint8_t os_semaphore_ready(const OsObject* object)
+{
+    return ((const struct OsSemaphore*)object)->count > 0U;
+}
+
+const OsObjectKind os_semaphore_kind = {
+    {"semaphores", os_objects_attach, NULL}, OS_OBJECT_SEMAPHORE, {"sync", g_semaphore_calls, (uint32_t)(sizeof(g_semaphore_calls) / sizeof(g_semaphore_calls[0]))},
+    os_object_free, os_semaphore_remove, os_semaphore_ready, NULL, NULL, NULL, NULL, NULL,
+};
+const WmPart os_semaphores = &os_semaphore_kind.part_kind;

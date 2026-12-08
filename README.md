@@ -57,7 +57,7 @@ runs on an ESP32, an STM32 and in the browser simulator at
 - Virtual file system behind the WASI file calls, with a read-only tar
   driver. Files from memory-mapped storage run without a copy.
 - Loaders (decision 16): other ways of making a program out of modules
-  join as drivers do (`os_loader_add`). `dylink.0` shared libraries are
+  join as parts (an `OsLoader`). `dylink.0` shared libraries are
   one, in wasm-rtos-dylink: every process gets its own copy of a library's
   data, as with ELF shared objects, and a linked task is saved and read
   back as any.
@@ -105,21 +105,36 @@ board's devices (`hw/docs/porting.md`).
 | `OS_TASK_SLICE_FUEL` | 10000 | interpreter work per scheduler slice |
 | `OS_DEFAULT_STACK_SIZE` | 8 KiB | interpreter stack when neither creator nor program picks one |
 
-What a host uses it adds by a call, and a build carries only that
-(decision 20): the file system once a host mounts one (`os_fs_mount`),
-processes once it calls `os_processes_add()` (without it `os_task_spawn*`
-answer `OS_STATUS_UNSUPPORTED` and the guest's `proc` spawn, wait and kill
-`-WR_EUNSUPPORTED`), paging and swap once it sets a page store
-(`os_page_store_set`), code images once it adds a code store
-(`os_code_store_add`). It needs 32-bit
-pointers: a host on an 8-bit chip mounts none.
+A system is the list of parts its host gives `os_init`, and a build
+carries only what the list names (decision 20; the engine's decision 35):
+the objects programs share (`os_all_objects`, or `os_queues`,
+`os_mutexes`...), WASI (`os_wasi`), a file system (`OsMount`, `OsTar`),
+processes (`os_processes`; not listed, `os_task_spawn*` answer
+`OS_STATUS_UNSUPPORTED` and the guest's `proc` spawn, wait and kill
+`-WR_EUNSUPPORTED`), paging and swap (`OsPageStore`), code images
+(`OsCodeStore`), the interpreter's register loop and paging (`wm_fast`,
+`wm_paging`), the board (hw), tables of host functions (`WmHostImports`).
+Each part is a constant structure whose first field is its kind (or the
+kind alone), the list pointers to them. The file system needs 32-bit
+pointers: a host on an 8-bit chip lists none.
+
+```c
+static const OsClockPort clock = { &os_clock_port, board_now_ms, NULL, NULL, NULL };
+static const OsTar apps = { &os_tar, "/apps", apps_tar, sizeof(apps_tar) };
+static const WmPart* const system_parts[] = {
+    &wm_fast, &wm_paging, &os_all_objects, &os_wasi.part, &os_processes,
+    &clock.part, &apps.part,
+    &board.part,                                /* a WmPartList: the board's ports and devices */
+};
+os_init(system_parts, WM_COUNT(system_parts));
+```
 
 ### Devices
 
 Pins, buses, displays and the rest are the device library,
 [wasm-rtos-hw](https://github.com/wasm-rtos/wasm-rtos-hw), in `hw/` (a
-submodule, like the interpreter in `vm/`). A board registers what it has
-(`hw_gpio_add_pin`, `hw_display_add`, `hw_i2c_add_bus`...), so a build
+submodule, like the interpreter in `vm/`). A board lists what it has
+(`HwPin`, `HwDisplay`, `HwI2cBus`...), so a build
 carries exactly the drivers its board uses; a program that imports an
 interface no driver offers still loads, and those calls return
 `-WR_EUNSUPPORTED`. The limits of each device and drivers of your own are in
@@ -182,13 +197,12 @@ typedef struct OsValue
 ### Start, time and output
 
 ```c
-OsStatus os_init(void);
-void     os_shutdown(void);
+OsStatus os_init(const WmPart* const* parts, uint32_t count);   /* the kernel, then the parts in order */
+void     os_shutdown(void);                                /* detaches every part, the last first */
 OsStatus os_schedule(void);   /* run the programs, a slice at a time */
-/* The interpreter's register loop (wasm-rtos-vm): programs 2-3 times faster; before they are made. Without it they run in place and it is not linked. */
-WmResult wm_fast_add(void);
-/* Paging (wasm-rtos-vm): a program's memory in frames when the heap has no block that large; a page store adds it. Without it memory is one block. */
-WmResult wm_paging_add(void);
+/* Parts of the interpreter (wasm-rtos-vm): wm_fast, its register loop, programs 2-3 times faster
+ * (not listed: they run in place, it is not linked); wm_paging, memory in frames when the heap has
+ * no block that large (a page store brings it in; not listed: memory is one block). */
 
 /* The board's millisecond clock; arm_wakeup and cancel_wakeup, both or neither, let the board sleep until due. */
 typedef uint32_t (*OsClockNowMsFunction)(void* context);
@@ -196,12 +210,12 @@ typedef void (*OsClockArmWakeupFunction)(void* context, uint32_t delay_ms);
 typedef void (*OsClockCancelWakeupFunction)(void* context);
 typedef struct OsClockPort
 {
+    WmPart part;   /* os_clock_port */
     OsClockNowMsFunction now_ms;
     OsClockArmWakeupFunction arm_wakeup;
     OsClockCancelWakeupFunction cancel_wakeup;
     void* context;
 } OsClockPort;
-OsStatus os_clock_port_set(const OsClockPort* port);
 OsStatus os_clock_poll(void);     /* the clock moved: due timers and wakeups */
 OsStatus os_clock_wakeup(void);   /* the wakeup armed fired */
 void     os_tick(uint32_t milliseconds);   /* or drive time yourself */
@@ -209,12 +223,12 @@ uint32_t os_get_tick_ms(void);
 uint32_t os_get_next_wakeup_ms(void);      /* OS_WAIT_FOREVER: nothing due */
 
 /* Where programs' stdout and stderr go: write gets the task that wrote, for a log per program. */
-typedef struct OsOutputPort
+typedef struct OsOutputPort   /* not listed: the C library's stdout and stderr */
 {
+    WmPart part;   /* os_output_port */
     void* context;
     void (*write)(void* context, uint32_t task_id, uint32_t fd, const void* data, uint32_t size);
 } OsOutputPort;
-OsStatus os_output_port_set(const OsOutputPort* port);   /* NULL: the C library's stdout and stderr */
 ```
 
 ### Tasks and processes
@@ -252,8 +266,7 @@ OsStatus os_task_create(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wa
 OsStatus os_task_create_with_args(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
                                   const char* entry_function_name, OsValue* entry_args, uint32_t entry_arg_count,
                                   const char* task_name, uint32_t stack_size, uint32_t priority);
-/* Processes: after os_init; without it the calls below answer OS_STATUS_UNSUPPORTED. */
-void os_processes_add(void);
+/* Processes: the part os_processes; not listed, the calls below answer OS_STATUS_UNSUPPORTED. */
 /* A process, with arguments: from bytes, or from a file (its processes share one program). */
 OsStatus os_task_spawn(OsTaskHandle* out_task, const uint8_t* wasm_bytes, uint32_t wasm_size,
                        const char* const* argv, uint32_t argc, uint32_t priority, uint32_t stack_size);
@@ -305,29 +318,23 @@ OsStatus os_queue_receive_wait(OsQueueHandle queue, void* out_item, uint32_t tim
 uint32_t os_queue_get_count(OsQueueHandle queue);
 ```
 
-### What programs import: tables added by a call
+### What programs import: tables in the list
 
-A program imports functions by module and name. They come from tables the
-host adds after `os_init`, asked in that order (decision 20): a build
-carries the tables its host adds and no others. The kernel's own
-interfaces are the first, added by `os_init`; WASI is a table too.
+A program imports functions by module and name. They come from tables of
+the engine's (`WmHostImports`, wasm-rtos-vm) the host lists, asked in the
+order listed (decision 20): a build carries the tables its host lists and
+no others. The kernel's own interfaces are asked first; WASI is a table
+too.
 
 ```c
-os_import_add(&os_wasi);   /* WASI preview 1: clocks, standard streams, arguments, random, exit, and the
-                            * file calls when a file system is mounted; other WASI calls answer ENOSYS */
+extern const WmHostImports os_wasi;   /* WASI preview 1, clocks, standard streams, arguments, random, exit, and the
+                                       * file calls when a file system is mounted; other WASI calls answer ENOSYS */
 
-typedef WmHostFunction OsHostImportFunction;
 /* signature: the result's letter or v for none, then the parameters': "i(iI*)" is
  * i32 f(i32, i64, address); i i32, I i64, f f32, F f64, * an address in the program's memory */
-typedef struct OsImport { const char* name; const char* signature; OsHostImportFunction function; } OsImport;
-typedef struct OsImports { const char* module; const OsImport* functions; uint32_t count;
-                           OsImportFind find; struct OsImports* next; } OsImports;
-/* find: NULL for a list; a table that finds its own (versions, several module names) answers there,
- * and once more, absent, for a name no table has */
-typedef WmResult (*OsImportFind)(const WmModule* program, const char* module, uint32_t module_length,
-                                 const char* name, uint32_t name_length, int absent, WmFunc** out);
-#define OS_IMPORTS(MODULE, FUNCTIONS)   /* a table of a const array of OsImport */
-OsStatus os_import_add(OsImports* imports);   /* the table outlives os_shutdown */
+static const WmHostImport board_functions[] = { { "led", "v(i)", led }, { "millis", "i()", millis } };
+static const WmHostImports board_env = { &wm_host_imports, "env", board_functions, WM_COUNT(board_functions), NULL };
+/* &board_env.part in os_init's list, or attached later */
 OsTaskHandle os_task_get_current(void);       /* inside a host function: the task that called it */
 
 /* One that makes the program wait: os_host_wait_begin(raw_return), then a waiting call
@@ -382,18 +389,13 @@ typedef struct OsFsDriver
     OsStatus (*read_dir)(void* context, const char* path, uint32_t index, OsFsDirEntry* out_entry);
     const uint8_t* (*map)(void* context, void* handle, uint64_t* out_size);   /* optional: in addressable memory */
 } OsFsDriver;
-OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context);   /* "/sd", "/apps" */
-OsStatus os_fs_unmount(const char* path);
+/* mounted at "/sd", "/apps"; unmounted when detached */
+typedef struct OsMount { WmPart part; const char* path; const OsFsDriver* driver; void* context; } OsMount;   /* os_mount */
 OsStatus os_fs_stat(const char* path, OsFsStat* out_stat);
 OsStatus os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry);   /* entry index, in a stable order */
 
-typedef struct OsFsTar
-{
-    const uint8_t* image;
-    uint32_t size;
-} OsFsTar;
-OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size);
-extern const OsFsDriver os_fs_tar_driver;
+/* a read-only ustar archive, served in place */
+typedef struct OsTar { WmPart part; const char* path; const uint8_t* image; uint32_t size; } OsTar;   /* os_tar */
 ```
 
 ### Memory larger than RAM
@@ -405,6 +407,8 @@ as every frame could have a slot.
 ```c
 typedef struct OsPageStore
 {
+    WmPart part;           /* os_page_store: the first listed turns paging on and gives the RAM budget */
+    uint32_t priority;     /* the highest with room first */
     void* context;
     uint32_t slots;
     uint32_t ram_frames;   /* frames kept in RAM; 0: as many as the heap holds */
@@ -416,12 +420,11 @@ typedef struct OsPageStore
     void* ram;                                                                 /* optional: a region for frames */
     void (*drop)(void* context, uint32_t slot);                                /* optional */
 } OsPageStore;
-OsStatus os_page_store_set(const OsPageStore* store);                        /* the first, with the RAM budget */
-OsStatus os_page_store_add(const OsPageStore* store, uint32_t priority);     /* more: the highest with room first */
 OsStatus os_page_store_priority(const OsPageStore* store, uint32_t priority);
 OsStatus os_page_store_remove(const OsPageStore* store);   /* its frames go elsewhere; OS_STATUS_BUSY without room */
 OsStatus os_page_store_lost(const OsPageStore* store);     /* gone (a card pulled out): its programs end */
-OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);   /* a store in RAM */
+/* A store in RAM, frames compressed (one at a time) */
+typedef struct OsCompressedStore { WmPart part; uint32_t priority; void* region; uint32_t bytes; } OsCompressedStore;
 uint32_t os_page_ram_bytes(const OsPageStore* store);       /* the RAM its frames take */
 void     os_page_read_done(uint32_t slot, OsStatus status);    /* a read_start ended */
 void     os_page_write_done(uint32_t slot, OsStatus status);   /* a write_start ended */
@@ -463,6 +466,8 @@ links to them then run their code from there with no RAM for it.
 ```c
 typedef struct OsCodeStore
 {
+    WmPart part;           /* os_code_store; brings in the register loop */
+    uint32_t priority;
     void* context;
     const uint8_t* base;   /* where the processor reads it */
     uint32_t size;
@@ -478,7 +483,6 @@ typedef struct OsCodeStoreStats
     uint32_t images; /* images in it, of this firmware or an older one */
     uint32_t mapped; /* modules mapped from it since the store was added */
 } OsCodeStoreStats;
-OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority);
 OsStatus os_code_store_priority(const OsCodeStore* store, uint32_t priority);
 OsStatus os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out_stats);
 ```

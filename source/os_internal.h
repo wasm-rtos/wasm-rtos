@@ -151,7 +151,6 @@ void os_output_write(uint32_t fd, const void* data, uint32_t size);
  * os_shutdown: signature as "i(iI*)" (i i32, I i64, f f32, F f64, * an
  * address; v for no result).
  */
-WmResult os_host_function(const char* signature, OsHostImportFunction function, WmFunc** out);
 /* Whether the length bytes at text (not terminated) are the string name. */
 int os_name_is(const char* text, uint32_t length, const char* name);
 /* The current task's WASI arguments; argv[0] is its name when it has none. */
@@ -170,7 +169,7 @@ void** os_task_abi_state(OsTaskHandle task);
  * program given, a kernel interface no driver offers, and a call newer than
  * this kernel, answer unsupported.
  */
-extern OsImports os_abi_imports;
+extern const WmHostImports os_abi_imports;
 void os_abi_release_task(OsTaskHandle task);
 /* Paging ends with the tasks: the page store is forgotten. */
 void os_page_shutdown(void);

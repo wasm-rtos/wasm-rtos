@@ -153,3 +153,18 @@ void os_set_last_error(OsTaskHandle task, const char* phase, WmResult result, Os
         g_os.last_error.has_task_name = 1U;
     }
 }
+
+/* A setup call's status as a part's result (wm.h): NULL, or what a host prints with the part's name. */
+WmResult os_part_result(OsStatus status)
+{
+    switch (status)
+    {
+        case OS_STATUS_OK: return NULL;
+        case OS_STATUS_OUT_OF_MEMORY: return "exhaustion: out of memory";
+        case OS_STATUS_LIMIT_REACHED: return "exhaustion: more than this build has room for";
+        case OS_STATUS_BUSY: return "invalid: taken already";
+        case OS_STATUS_UNSUPPORTED: return "unsupported: not in this build, or needs a part before it";
+        default: return "invalid: a part the kernel cannot take";
+    }
+}
+

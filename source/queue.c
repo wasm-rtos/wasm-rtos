@@ -25,7 +25,7 @@ OsStatus os_queue_create(
 
     if (!g_os.initialized)
     {
-        OsStatus status = os_init();
+        OsStatus status = os_init(NULL, 0U);
         if (status != OS_STATUS_OK)
         {
             return status;
@@ -55,6 +55,7 @@ OsStatus os_queue_create(
 
     queue->item_size = item_size;
     queue->item_count = item_count;
+    os_kind_add(&os_queue_kind);
     os_object_add(OS_OBJECT_QUEUE, &queue->object);
 
     *out_queue = queue;
@@ -458,3 +459,147 @@ OsStatus os_queue_set_name(OsQueueHandle queue, const char* name)
 {
     return os_object_set_name(OS_OBJECT_QUEUE, os_queue_get_id(queue), name);
 }
+
+/* ---- The sync interface for programs ---------------------------------------------------------------------- */
+
+static OS_HOST_FUNCTION(os_abi_queue_create)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(uint32_t, name_address);
+    OS_HOST_ARG(uint32_t, name_length);
+    OS_HOST_ARG(uint32_t, item_size);
+    OS_HOST_ARG(uint32_t, capacity);
+    const char* name = NULL;
+    char name_storage[HW_ABI_NAME_MAX];
+    OsQueueHandle queue = NULL;
+    uint32_t id = 0U;
+    int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
+    OsStatus status = OS_STATUS_OK;
+    OS_ABI_UNUSED();
+
+    if (result < 0)
+    {
+        OS_HOST_RETURN(result);
+    }
+    if (item_size == 0U || capacity == 0U)
+    {
+        OS_HOST_RETURN(-WR_EINVAL);
+    }
+    if (os_abi_open_named(OS_OBJECT_QUEUE, name, name_length, &id))
+    {
+        queue = os_queue_find_by_id(id);
+        if (os_queue_get_space(queue) + os_queue_get_count(queue) != capacity ||
+            os_queue_get_item_size(queue) != item_size)
+        {
+            os_object_release(OS_OBJECT_QUEUE, id);
+            OS_HOST_RETURN(-WR_EMISMATCH);
+        }
+        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_QUEUE, id));
+    }
+    status = os_queue_create(&queue, item_size, capacity);
+    if (status != OS_STATUS_OK)
+    {
+        OS_HOST_RETURN(hw_abi_error(status));
+    }
+    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_QUEUE, os_queue_get_id(queue), name, name_length));
+}
+
+/* Send or receive one item through guest memory at item_address. */
+static int32_t os_abi_queue_transfer(int32_t handle, uint32_t item_address, uint32_t timeout_ms,
+                                     uint32_t* raw_return, uint8_t receive)
+{
+    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_QUEUE);
+    OsQueueHandle queue = entry != NULL ? os_queue_find_by_id(entry->id) : NULL;
+    OsGuestBuffer item;
+    OsStatus status = OS_STATUS_OK;
+
+    if (queue == NULL)
+    {
+        return -WR_EBADH;
+    }
+    /* A sent item is read now; a received one is written where it arrives. */
+    if (receive)
+    {
+        status = os_guest_check(item_address, os_queue_get_item_size(queue));
+        memset(&item, 0, sizeof(item));
+    }
+    else
+    {
+        status = os_guest_buffer_open(&item, item_address, os_queue_get_item_size(queue), OS_GUEST_IN);
+    }
+    if (status != OS_STATUS_OK)
+    {
+        return HW_GUEST_BUFFER_ERROR(status);
+    }
+    if (os_guest_begin(raw_return) != OS_STATUS_OK)
+    {
+        os_guest_buffer_drop(&item);
+        return -WR_EFAULT;
+    }
+    if (receive)
+    {
+        status = os_queue_receive_wait_guest(queue, item_address, timeout_ms);
+    }
+    else
+    {
+        status = os_queue_send_wait(queue, item.data, timeout_ms);
+        os_guest_buffer_drop(&item);
+    }
+    /* Without a timeout the caller only tries: say why it could not. */
+    if (timeout_ms == 0U && status == OS_STATUS_TIMEOUT)
+    {
+        return receive ? -WR_EEMPTY : -WR_EFULL;
+    }
+    return hw_abi_error(status);
+}
+
+static OS_HOST_FUNCTION(os_abi_queue_send)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OS_HOST_ARG(uint32_t, item_address);
+    OS_HOST_ARG(uint32_t, timeout_ms);
+    int32_t result = 0;
+    OS_ABI_UNUSED();
+
+    result = os_abi_queue_transfer(handle, item_address, timeout_ms, (uint32_t*)raw_return, 0U);
+    *raw_return = result;
+    return os_guest_end();
+}
+
+static OS_HOST_FUNCTION(os_abi_queue_receive)
+{
+    OS_HOST_RETURNS(int32_t);
+    OS_HOST_ARG(int32_t, handle);
+    OS_HOST_ARG(uint32_t, item_address);
+    OS_HOST_ARG(uint32_t, timeout_ms);
+    int32_t result = 0;
+    OS_ABI_UNUSED();
+
+    result = os_abi_queue_transfer(handle, item_address, timeout_ms, (uint32_t*)raw_return, 1U);
+    *raw_return = result;
+    return os_guest_end();
+}
+
+static const OsAbiCall g_queue_calls[] =
+{
+    { "queue-create", "i(iiii)", os_abi_queue_create, 0U },
+    { "queue-send", "i(iii)", os_abi_queue_send, 0U },
+    { "queue-receive", "i(iii)", os_abi_queue_receive, 0U },
+};
+
+static void os_queue_remove(OsObject* object)
+{
+    os_queue_delete((OsQueueHandle)object);
+}
+
+static uint8_t os_queue_ready(const OsObject* object)
+{
+    return ((const struct OsQueue*)object)->count > 0U;
+}
+
+const OsObjectKind os_queue_kind = {
+    {"queues", os_objects_attach, NULL}, OS_OBJECT_QUEUE, {"sync", g_queue_calls, (uint32_t)(sizeof(g_queue_calls) / sizeof(g_queue_calls[0]))},
+    os_queue_free, os_queue_remove, os_queue_ready, NULL, NULL, NULL, NULL, NULL,
+};
+const WmPart os_queues = &os_queue_kind.part_kind;

@@ -5,7 +5,6 @@
 
 #include "os.h"
 
-
 /*
  * Virtual file system. Programs see one tree through standard WASI calls
  * (path_open, fd_read, fd_seek, fd_readdir, path_filestat_get, ...); the
@@ -63,28 +62,31 @@ typedef struct OsFsDriver
     const uint8_t* (*map)(void* context, void* handle, uint64_t* out_size);
 } OsFsDriver;
 
-/* path is absolute ("/" or "/apps"); the driver and context must outlive the mount. */
-OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context);
-OsStatus os_fs_unmount(const char* path);
+/* A file system as a part (kind os_mount): mounted at path (absolute: "/" or "/apps"), unmounted when detached; driver and context outlive it. */
+typedef struct OsMount
+{
+    WmPart part;
+    const char* path;
+    const OsFsDriver* driver;
+    void* context;
+} OsMount;
+/*
+ * A read-only ustar archive (`tar -cf image.tar ...`) mounted at path (kind
+ * os_tar); its headers are checked when it is attached. Files are served in
+ * place, so an image in memory-mapped flash needs no copy. Names starting
+ * with "._" (macOS metadata) are skipped; COPYFILE_DISABLE=1 leaves them out.
+ */
+typedef struct OsTar
+{
+    WmPart part;
+    const char* path;
+    const uint8_t* image;
+    uint32_t size;
+} OsTar;
+extern const WmPartKind os_mount, os_tar;
 OsStatus os_fs_stat(const char* path, OsFsStat* out_stat);
 OsStatus os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry);
 
-/*
- * Read-only file system over a ustar archive (`tar -cf image.tar ...`).
- * File data is served in place, so an image in memory-mapped flash needs
- * no copy. Entries whose name starts with "._" (macOS metadata) are
- * ignored; set COPYFILE_DISABLE=1 when creating the archive on macOS to
- * leave them out entirely.
- */
-typedef struct OsFsTar
-{
-    const uint8_t* image;
-    uint32_t size;
-} OsFsTar;
-
-/* Validates every header; the image must stay valid while it is mounted. */
-OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size);
-extern const OsFsDriver os_fs_tar_driver;
 
 /*
  * A program image opened by path. When the driver maps the file, bytes point
@@ -113,6 +115,5 @@ WmResult os_fs_resolve_wasi(const char* module, uint32_t module_length, const ch
 uint16_t os_fs_write_error(uint32_t fd);
 void os_fs_release_task(uint32_t task_id);
 void os_fs_shutdown(void);
-
 
 #endif

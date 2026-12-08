@@ -8,12 +8,15 @@
 #include "hw_host.h"
 
 /*
- * What a host uses it adds by a call, and a build carries only that: WASI
- * and other imports (os_import_add), a file system (os_fs_mount, fs.h),
- * processes (os_processes_add), page stores and code stores; and the
- * interpreter's register loop, two to three times faster than running in
- * place (wm_fast_add, before os_init's programs are made), and its paging,
- * which a page store adds (wm_paging_add: memory in frames on a cut-up heap).
+ * A system is the list of parts its host gives os_init (wm.h, decision 35
+ * of the engine), and a build carries only what the list names: the
+ * kernel's objects, WASI, processes, a file system, page and code stores,
+ * a profile; the interpreter's register loop (wm_fast) and paging
+ * (wm_paging); the board's ports and devices (hw.h); tables of host
+ * functions (WmHostImports). Each is a constant structure whose first
+ * field is its kind, or a kind alone (wm_fast, os_processes); the list is
+ * pointers to them. A part attached later (wm_part_attach) is seen by
+ * programs made after it.
  */
 /* Finite delays, timeouts, and timer periods must not exceed INT32_MAX. */
 #define OS_WAIT_FOREVER UINT32_MAX
@@ -26,7 +29,7 @@ typedef struct OsEventGroup* OsEventGroupHandle;
 typedef struct OsTimer* OsTimerHandle;
 
 /*
- * Host functions (the kernel's imports and those of tables a host adds, os_import_add) get
+ * Host functions (the kernel's imports and those of tables a host lists, WmHostImports) get
  * their arguments in 32-bit slots, i64 and f64 taking two, and leave their
  * result in the first. OS_HOST_FUNCTION declares one. Inside it,
  * OS_HOST_RETURNS(type) comes first and names the result slot raw_return;
@@ -44,7 +47,6 @@ typedef struct OsTimer* OsTimerHandle;
  * the program's call then ends with that trap once the host function
  * returns, as it would had the program touched the frame itself.
  */
-typedef WmHostFunction OsHostImportFunction;
 /* As the devices declare them (hw/include/hw_host.h), with the names of the kernel. */
 #define OS_HOST_FUNCTION(NAME) \
     WmResult NAME(WmRuntime* runtime, void* os_host_user, uint32_t* os_host_slot, WmMemory* os_host_memory)
@@ -179,6 +181,7 @@ typedef void (*OsClockCancelWakeupFunction)(void* context);
 
 typedef struct OsClockPort
 {
+    WmPart part;   /* os_clock_port */
     OsClockNowMsFunction now_ms;
     OsClockArmWakeupFunction arm_wakeup;
     OsClockCancelWakeupFunction cancel_wakeup;
@@ -197,7 +200,13 @@ typedef struct OsValue
     } value;
 } OsValue;
 
-OsStatus os_init(void);
+/*
+ * The kernel, then the parts in order. On an error the kernel is shut down
+ * again and os_get_last_error_result says why; wm_part_failed names the
+ * part. os_shutdown detaches every part, the last first. The list is not
+ * copied: it stays until os_shutdown (static const, or main's).
+ */
+OsStatus os_init(const WmPart* const* parts, uint32_t count);
 void os_shutdown(void);
 
 /*
@@ -279,55 +288,54 @@ uint32_t os_queue_get_count(OsQueueHandle queue);
  */
 OsStatus os_queue_set_name(OsQueueHandle queue, const char* name);
 
-/* A function programs may import: its name, its signature (as the kernel's), and the host function. */
-typedef struct OsImport
+/*
+ * Host functions programs may import: tables of the engine's (wm.h,
+ * WmHostImports) in the list, after the kernel's own interfaces, which are
+ * asked first. WASI preview 1 (wasi_snapshot_preview1 and wasi_unstable) is
+ * the table os_wasi: clocks, the standard streams, arguments, random bytes,
+ * exit, and with a file system mounted the file calls; any other WASI call
+ * answers ENOSYS, so a program built with a WASI C library loads. Not
+ * listed, a WASI program's imports are missing.
+ */
+extern const WmHostImports os_wasi;
+
+/*
+ * The kernel's parts (wm.h), listed in os_init or attached later with
+ * wm_part_attach. Kinds of objects for programs (their calls:
+ * wasm-rtos:kernel/sync, timer): os_queues, os_mutexes, os_semaphores,
+ * os_events, os_timers, all five as os_all_objects. A kind also comes in
+ * with the first object a host makes of it; a program that imports calls
+ * of a kind not listed gets calls that answer -WR_EUNSUPPORTED.
+ *
+ * os_processes: programs started at run time, by the host (os_task_spawn)
+ * or by programs (the guest proc interface). Not listed, os_task_spawn
+ * answers OS_STATUS_UNSUPPORTED and the guest's spawn, wait and kill
+ * -WR_EUNSUPPORTED, and a build carries none of them.
+ */
+extern const WmPart os_queues, os_mutexes, os_semaphores, os_events, os_timers, os_all_objects, os_processes;
+/*
+ * Kinds of the structures below: OsClockPort (time is the kernel's only
+ * platform dependency; a board, the browser or a test lists a clock port
+ * or drives time itself with os_tick()), OsOutputPort (not listed: the C
+ * library's stdout), OsLoader (up to OS_MAX_LOADERS, 4), OsProfile,
+ * OsPageStore, OsCompressedStore and OsCodeStore.
+ */
+extern const WmPartKind os_clock_port, os_output_port, os_loader, os_profile, os_page_store, os_compressed_store,
+    os_code_store;
+/*
+ * A page store keeps frames compressed in RAM, in region (bytes long,
+ * 4-byte aligned; docs/decisions.md, 12), best at a priority above slower
+ * stores. A frame that compresses to more than three quarters of itself, or
+ * finds the region full, goes to the next store; a frame takes about half
+ * of itself on average. One at a time.
+ */
+typedef struct OsCompressedStore
 {
-    const char* name;
-    const char* signature;
-    OsHostImportFunction function;
-} OsImport;
-
-/*
- * For a table that finds its functions itself (several module names,
- * versions): the function in *out, or *out NULL. With absent, asked after
- * every table found none: what it answers then (WASI: ENOSYS).
- */
-typedef WmResult (*OsImportFind)(const WmModule* program, const char* module, uint32_t module_length,
-                                 const char* name, uint32_t name_length, int absent, WmFunc** out);
-
-/*
- * Functions under one module name (NULL: any), in flash; the header is the
- * kernel's to link (next). A table finds its functions in functions, or
- * with find.
- */
-typedef struct OsImports
-{
-    const char* module;
-    const OsImport* functions;
-    uint32_t count;
-    OsImportFind find;
-    struct OsImports* next;
-} OsImports;
-
-#define OS_IMPORTS(MODULE, FUNCTIONS) \
-    { (MODULE), (FUNCTIONS), (uint32_t)(sizeof(FUNCTIONS) / sizeof((FUNCTIONS)[0])), NULL, NULL }
-
-/*
- * Programs made after this may import the table's functions (decision 20).
- * Tables are asked in the order they were added, the first that has the
- * name links it; a build carries the tables its host adds and no others.
- * After os_init; the table must outlive os_shutdown(), which lets it go.
- */
-OsStatus os_import_add(OsImports* imports);
-
-/*
- * WASI preview 1 (wasi_snapshot_preview1 and wasi_unstable): clocks, the
- * standard streams, arguments, random bytes, exit, and with a file system
- * mounted the file calls; any other WASI call answers ENOSYS, so a program
- * built with a WASI C library loads. Not added, a WASI program's imports
- * are missing.
- */
-extern OsImports os_wasi;
+    WmPart part;   /* os_compressed_store */
+    uint32_t priority;
+    void* region;
+    uint32_t bytes;
+} OsCompressedStore;
 
 /*
  * Host imports that block: pass the import's result slot (raw_return) to
@@ -341,8 +349,8 @@ WmResult os_host_wait_end(void);
 
 /*
  * Loaders (decision 16): other ways of making a program out of its module,
- * joined as drivers are (wasm-rtos-dylink's os_dylink_add is one). A task's
- * module is offered to each in the order added, the kernel's own (one
+ * listed as OsLoader parts (wasm-rtos-dylink's os_dylink_loader is one). A task's
+ * module is offered to each in the order listed, the kernel's own (one
  * module, nothing linked) last. The three steps are the interpreter's:
  *
  *   build  the program's instances, running none of their code: NULL, or
@@ -382,6 +390,7 @@ typedef WmResult (*OsLoaderHost)(void* context, const WmModule* module, const ch
 
 typedef struct OsLoader
 {
+    WmPart part;   /* os_loader */
     WmResult (*build)(void* context, WmStore* store, WmModule* program, const char* path, WmMemory* memory,
                       OsLoaderHost host, void* host_context, void** out_process, WmInstance** out_instance);
     WmResult (*start)(void* process, WmRuntime* runtime);
@@ -389,18 +398,7 @@ typedef struct OsLoader
     void* context;
 } OsLoader;
 
-/* Up to OS_MAX_LOADERS (4); the loader must outlive os_shutdown(). */
-OsStatus os_loader_add(const OsLoader* loader);
-
 OsStatus os_task_delete(OsTaskHandle task);
-
-/*
- * Processes: programs started at run time, by the host (os_task_spawn) or
- * by programs through the guest proc interface. After os_init; without
- * this call os_task_spawn answers OS_STATUS_UNSUPPORTED and the guest's
- * spawn, wait and kill -WR_EUNSUPPORTED, and a build carries none of them.
- */
-void os_processes_add(void);
 
 /*
  * Profiling (decision 22): where the time goes, by a call, as a profiler
@@ -433,6 +431,7 @@ typedef struct OsProfileSample
 
 typedef struct OsProfile
 {
+    WmPart part;   /* os_profile; the structure is the kernel's to fill (not const) */
     uint32_t (*now)(void);
     uint32_t per_us;
     OsProfileCall* calls;
@@ -449,7 +448,6 @@ typedef struct OsProfile
     uint32_t start;
 } OsProfile;
 
-OsStatus os_profile_add(OsProfile* profile);
 /*
  * The period since the last report (or the start), one line at a time:
  * time in programs' slices against the period's, the host functions by
@@ -552,7 +550,7 @@ OsStatus os_task_resume(OsTaskHandle task);
  * with the task they belong to. So saving needs a task that is neither
  * waiting nor the target of a timer (OS_STATUS_BUSY), and loading needs one
  * that has not run yet (OS_STATUS_BUSY). A load that fails leaves the task
- * as it was created. A loader's task (os_loader_add) is saved with every
+ * as it was created. A loader's task (an OsLoader's) is saved with every
  * instance linked to its program's, and loads into a task its loader built
  * the same way.
  *
@@ -639,6 +637,8 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
  */
 typedef struct OsPageStore
 {
+    WmPart part;   /* os_page_store */
+    uint32_t priority;
     void* context;
     uint32_t slots;
     uint32_t ram_frames;
@@ -679,7 +679,7 @@ typedef struct OsPageStore
     /*
      * Optional: slot holds nothing anyone needs any more (its frame's memory
      * went, or the frame was written elsewhere), for a store that keeps its
-     * frames in memory of its own (os_page_store_compressed). Not called for
+     * frames in memory of its own (OsCompressedStore). Not called for
      * a slot taken again at once.
      */
     void (*drop)(void* context, uint32_t slot);
@@ -690,19 +690,7 @@ void os_page_read_done(uint32_t slot, OsStatus status);
 void os_page_write_done(uint32_t slot, OsStatus status);
 
 /*
- * NULL turns paging off. OS_STATUS_BUSY while tasks exist. The store set
- * gives the RAM budget (ram_frames, ram) and is the only one; more can be
- * added after it.
- */
-OsStatus os_page_store_set(const OsPageStore* store);
-
-/*
- * Several stores (up to OS_PAGE_MAX_STORES, 4), as swap areas are: a dirty
- * frame goes to the store of the highest priority with a free slot, and
- * stores of equal priority take turns. Every store is named by the pointer
- * it was added with. An added store gives slots only (ram_frames 0, ram
- * NULL). Stores may be added, re-prioritized, removed and lost while tasks
- * run, between slices.
+ * While tasks run, between slices:
  *
  * os_page_store_priority: frames written from then on follow the new
  * order; frames already stored stay where they are.
@@ -720,7 +708,6 @@ OsStatus os_page_store_set(const OsPageStore* store);
  * A read that fails ends the task that needed the frame with "page store:
  * a frame could not be read".
  */
-OsStatus os_page_store_add(const OsPageStore* store, uint32_t priority);
 OsStatus os_page_store_priority(const OsPageStore* store, uint32_t priority);
 OsStatus os_page_store_remove(const OsPageStore* store);
 OsStatus os_page_store_lost(const OsPageStore* store);
@@ -757,17 +744,6 @@ typedef struct OsPageStats
 OsStatus os_page_get_stats(OsPageStats* out_stats);
 
 /*
- * A page store that keeps frames compressed in RAM, in region (bytes long,
- * 4-byte aligned), as zram does (docs/decisions.md, 12): set up into
- * out_store, to add with os_page_store_add at a priority above slower
- * stores. A frame that compresses to more than three quarters of itself,
- * or finds the region full, goes to the next store. A frame takes about
- * half of itself on average (WKdm); one of a single word repeated, 128
- * bytes.
- */
-OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
-
-/*
  * Code stores (docs/decisions.md, 11): storage the processor reads as
  * memory (internal flash mapped as data, PSRAM) where modules' decoded
  * code is kept as code images, so it needs no RAM: a function without
@@ -782,6 +758,8 @@ OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t
  */
 typedef struct OsCodeStore
 {
+    WmPart part;   /* os_code_store */
+    uint32_t priority;
     void* context;
     const uint8_t* base;
     uint32_t size;
@@ -802,12 +780,6 @@ typedef struct OsCodeStore
 #define OS_CODE_QUIET_MS 500U
 #endif
 
-/*
- * A new image goes to the store with the highest priority that has room.
- * Images are the register loop's records: the first store adds the loop
- * (wm_fast_add); OS_STATUS_UNSUPPORTED where the interpreter has none (AVR).
- */
-OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority);
 OsStatus os_code_store_priority(const OsCodeStore* store, uint32_t priority);
 typedef struct OsCodeStoreStats
 {
@@ -827,12 +799,10 @@ OsStatus os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out
  */
 typedef struct OsOutputPort
 {
+    WmPart part;   /* os_output_port */
     void* context;
     void (*write)(void* context, uint32_t task_id, uint32_t fd, const void* data, uint32_t size);
 } OsOutputPort;
-
-/* NULL restores the default. */
-OsStatus os_output_port_set(const OsOutputPort* port);
 
 /*
  * Swapping a task out frees all its RAM but the control block, at once,
@@ -973,18 +943,6 @@ uint32_t os_task_get_run_count(OsTaskHandle task);
 uint64_t os_task_get_fuel_used(OsTaskHandle task);
 OsStatus os_task_get_last_wait_status(OsTaskHandle task);
 
-/*
- * Time is the kernel's only platform dependency, and the kernel contains no
- * platform code: a board, the browser or a test either installs a clock port
- * or drives time itself with os_tick().
- *
- * now_ms is a monotonic platform clock. arm_wakeup and cancel_wakeup must
- * either both be supplied for tickless operation or both be NULL for polling.
- * A hardware ISR should only defer work; call os_clock_wakeup from a safe
- * platform context after the interrupt or event-loop callback is delivered.
- */
-OsStatus os_clock_port_set(const OsClockPort* port);
-void os_clock_port_clear(void);
 OsStatus os_clock_poll(void);
 OsStatus os_clock_wakeup(void);
 uint8_t os_clock_is_tickless(void);

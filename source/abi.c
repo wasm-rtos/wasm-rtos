@@ -24,12 +24,6 @@
 #define OS_ABI_PATH_MAX 256U
 #define OS_ABI_ARG_MAX 256U
 #define OS_ABI_ARGS_MAX 32U
-/* Event groups keep 24 bits so every value fits a non-negative i32. */
-#define OS_ABI_EVENT_BITS 0x00FFFFFFU
-
-#define WR_SYNC_EVENT_ALL 1U
-#define WR_SYNC_EVENT_CLEAR 2U
-#define WR_TIMER_PERIODIC 1U
 
 
 int32_t os_abi_child_result(OsTaskExitReason reason, uint32_t code)
@@ -49,13 +43,6 @@ int32_t os_abi_child_result(OsTaskExitReason reason, uint32_t code)
  * Handles
  * ------------------------------------------------------------------------ */
 
-typedef struct OsAbiHandle
-{
-    OsObjectType type;
-    uint32_t id;
-    /* For OS_OBJECT_DRIVER. */
-    const HwDriver* driver;
-} OsAbiHandle;
 
 typedef struct OsAbiState
 {
@@ -220,7 +207,7 @@ const char* os_abi_restore_task(OsTaskHandle task, OsSystemStream* stream)
 }
 
 /* A new handle for an object the caller already holds a reference to. */
-static int32_t os_abi_handle_new(OsObjectType type, uint32_t id)
+int32_t os_abi_handle_new(OsObjectType type, uint32_t id)
 {
     OsAbiState* state = os_abi_state(1U);
     uint32_t index = 0U;
@@ -241,7 +228,7 @@ static int32_t os_abi_handle_new(OsObjectType type, uint32_t id)
     return -WR_ELIMIT;
 }
 
-static OsAbiHandle* os_abi_handle_get(int32_t handle, OsObjectType type)
+OsAbiHandle* os_abi_handle_get(int32_t handle, OsObjectType type)
 {
     OsAbiState* state = os_abi_state(0U);
 
@@ -258,7 +245,7 @@ static OsAbiHandle* os_abi_handle_get(int32_t handle, OsObjectType type)
 }
 
 /* A handle to an object the task now holds (just made, or opened by name), or the hold given back. */
-static int32_t os_abi_handle_or_release(OsObjectType type, uint32_t id)
+int32_t os_abi_handle_or_release(OsObjectType type, uint32_t id)
 {
     int32_t handle = os_abi_handle_new(type, id);
     if (handle < 0)
@@ -313,7 +300,7 @@ static OS_HOST_FUNCTION(os_abi_handle_close)
  * ------------------------------------------------------------------------ */
 
 /* Open an existing named object, or report that there is none (0). */
-static int32_t os_abi_open_named(OsObjectType type, const char* name, uint32_t length, uint32_t* out_id)
+int32_t os_abi_open_named(OsObjectType type, const char* name, uint32_t length, uint32_t* out_id)
 {
     *out_id = name != NULL ? os_object_find_by_name(type, name, length) : 0U;
     if (*out_id == 0U)
@@ -324,7 +311,7 @@ static int32_t os_abi_open_named(OsObjectType type, const char* name, uint32_t l
     return 1;
 }
 
-static int32_t os_abi_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t length)
+int32_t os_abi_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t length)
 {
     OsStatus status = os_object_adopt(type, id, name, length);
     if (status != OS_STATUS_OK)
@@ -333,461 +320,6 @@ static int32_t os_abi_adopt(OsObjectType type, uint32_t id, const char* name, ui
         return hw_abi_error(status);
     }
     return os_abi_handle_or_release(type, id);
-}
-
-static OS_HOST_FUNCTION(os_abi_mutex_create)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(uint32_t, name_address);
-    OS_HOST_ARG(uint32_t, name_length);
-    const char* name = NULL;
-    char name_storage[HW_ABI_NAME_MAX];
-    OsMutexHandle mutex = NULL;
-    uint32_t id = 0U;
-    int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
-    OsStatus status = OS_STATUS_OK;
-    OS_ABI_UNUSED();
-
-    if (result < 0)
-    {
-        OS_HOST_RETURN(result);
-    }
-    if (os_abi_open_named(OS_OBJECT_MUTEX, name, name_length, &id))
-    {
-        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_MUTEX, id));
-    }
-    status = os_mutex_create(&mutex);
-    if (status != OS_STATUS_OK)
-    {
-        OS_HOST_RETURN(hw_abi_error(status));
-    }
-    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_MUTEX, os_mutex_get_id(mutex), name, name_length));
-}
-
-static OS_HOST_FUNCTION(os_abi_mutex_lock)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OS_HOST_ARG(uint32_t, timeout_ms);
-    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_MUTEX);
-    OsStatus status = OS_STATUS_OK;
-    OS_ABI_UNUSED();
-
-    if (entry == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
-    {
-        OS_HOST_RETURN(-WR_EFAULT);
-    }
-    status = os_mutex_lock(os_mutex_find_by_id(entry->id), timeout_ms);
-    *raw_return = hw_abi_error(status);
-    return os_guest_end();
-}
-
-static OS_HOST_FUNCTION(os_abi_mutex_unlock)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_MUTEX);
-    OS_ABI_UNUSED();
-
-    if (entry == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    OS_HOST_RETURN(hw_abi_error(os_mutex_unlock(os_mutex_find_by_id(entry->id))));
-}
-
-static OS_HOST_FUNCTION(os_abi_semaphore_create)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(uint32_t, name_address);
-    OS_HOST_ARG(uint32_t, name_length);
-    OS_HOST_ARG(uint32_t, max_count);
-    OS_HOST_ARG(uint32_t, initial_count);
-    const char* name = NULL;
-    char name_storage[HW_ABI_NAME_MAX];
-    OsSemaphoreHandle semaphore = NULL;
-    uint32_t id = 0U;
-    int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
-    OsStatus status = OS_STATUS_OK;
-    OS_ABI_UNUSED();
-
-    if (result < 0)
-    {
-        OS_HOST_RETURN(result);
-    }
-    if (max_count == 0U || initial_count > max_count || max_count > 0x7FFFFFFFU)
-    {
-        OS_HOST_RETURN(-WR_EINVAL);
-    }
-    if (os_abi_open_named(OS_OBJECT_SEMAPHORE, name, name_length, &id))
-    {
-        if (os_semaphore_get_max_count(os_semaphore_find_by_id(id)) != max_count)
-        {
-            os_object_release(OS_OBJECT_SEMAPHORE, id);
-            OS_HOST_RETURN(-WR_EMISMATCH);
-        }
-        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_SEMAPHORE, id));
-    }
-    status = os_semaphore_create(&semaphore, max_count, initial_count);
-    if (status != OS_STATUS_OK)
-    {
-        OS_HOST_RETURN(hw_abi_error(status));
-    }
-    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_SEMAPHORE, os_semaphore_get_id(semaphore), name, name_length));
-}
-
-static OS_HOST_FUNCTION(os_abi_semaphore_take)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OS_HOST_ARG(uint32_t, timeout_ms);
-    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_SEMAPHORE);
-    OsStatus status = OS_STATUS_OK;
-    OS_ABI_UNUSED();
-
-    if (entry == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
-    {
-        OS_HOST_RETURN(-WR_EFAULT);
-    }
-    status = os_semaphore_take(os_semaphore_find_by_id(entry->id), timeout_ms);
-    *raw_return = hw_abi_error(status);
-    return os_guest_end();
-}
-
-static OS_HOST_FUNCTION(os_abi_semaphore_give)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_SEMAPHORE);
-    OS_ABI_UNUSED();
-
-    if (entry == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    OS_HOST_RETURN(hw_abi_error(os_semaphore_give(os_semaphore_find_by_id(entry->id))));
-}
-
-static OS_HOST_FUNCTION(os_abi_event_create)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(uint32_t, name_address);
-    OS_HOST_ARG(uint32_t, name_length);
-    const char* name = NULL;
-    char name_storage[HW_ABI_NAME_MAX];
-    OsEventGroupHandle event_group = NULL;
-    uint32_t id = 0U;
-    int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
-    OsStatus status = OS_STATUS_OK;
-    OS_ABI_UNUSED();
-
-    if (result < 0)
-    {
-        OS_HOST_RETURN(result);
-    }
-    if (os_abi_open_named(OS_OBJECT_EVENT_GROUP, name, name_length, &id))
-    {
-        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_EVENT_GROUP, id));
-    }
-    status = os_event_group_create(&event_group);
-    if (status != OS_STATUS_OK)
-    {
-        OS_HOST_RETURN(hw_abi_error(status));
-    }
-    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_EVENT_GROUP, os_event_group_get_id(event_group), name, name_length));
-}
-
-static OsEventGroupHandle os_abi_event(int32_t handle)
-{
-    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_EVENT_GROUP);
-    return entry != NULL ? os_event_group_find_by_id(entry->id) : NULL;
-}
-
-static OS_HOST_FUNCTION(os_abi_event_set)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OS_HOST_ARG(uint32_t, bits);
-    OsEventGroupHandle event_group = os_abi_event(handle);
-    OS_ABI_UNUSED();
-
-    if (event_group == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    if ((bits & ~OS_ABI_EVENT_BITS) != 0U)
-    {
-        OS_HOST_RETURN(-WR_EINVAL);
-    }
-    OS_HOST_RETURN((int32_t)os_event_group_set_bits(event_group, bits));
-}
-
-static OS_HOST_FUNCTION(os_abi_event_clear)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OS_HOST_ARG(uint32_t, bits);
-    OsEventGroupHandle event_group = os_abi_event(handle);
-    OS_ABI_UNUSED();
-
-    if (event_group == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    if ((bits & ~OS_ABI_EVENT_BITS) != 0U)
-    {
-        OS_HOST_RETURN(-WR_EINVAL);
-    }
-    OS_HOST_RETURN((int32_t)os_event_group_clear_bits(event_group, bits));
-}
-
-static OS_HOST_FUNCTION(os_abi_event_get)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OsEventGroupHandle event_group = os_abi_event(handle);
-    OS_ABI_UNUSED();
-
-    if (event_group == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    OS_HOST_RETURN((int32_t)os_event_group_get_bits(event_group));
-}
-
-static OS_HOST_FUNCTION(os_abi_event_wait)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OS_HOST_ARG(uint32_t, bits);
-    OS_HOST_ARG(uint32_t, flags);
-    OS_HOST_ARG(uint32_t, timeout_ms);
-    OsEventGroupHandle event_group = os_abi_event(handle);
-    OsStatus status = OS_STATUS_OK;
-    OS_ABI_UNUSED();
-
-    if (event_group == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    if (bits == 0U || (bits & ~OS_ABI_EVENT_BITS) != 0U ||
-        (flags & ~(WR_SYNC_EVENT_ALL | WR_SYNC_EVENT_CLEAR)) != 0U)
-    {
-        OS_HOST_RETURN(-WR_EINVAL);
-    }
-    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
-    {
-        OS_HOST_RETURN(-WR_EFAULT);
-    }
-    status = os_event_group_wait_bits(event_group, bits, (flags & WR_SYNC_EVENT_CLEAR) != 0U,
-                                      (flags & WR_SYNC_EVENT_ALL) != 0U, timeout_ms);
-    *raw_return = status == OS_STATUS_OK ? (int32_t)os_guest_last_wait_value() : hw_abi_error(status);
-    return os_guest_end();
-}
-
-static OS_HOST_FUNCTION(os_abi_queue_create)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(uint32_t, name_address);
-    OS_HOST_ARG(uint32_t, name_length);
-    OS_HOST_ARG(uint32_t, item_size);
-    OS_HOST_ARG(uint32_t, capacity);
-    const char* name = NULL;
-    char name_storage[HW_ABI_NAME_MAX];
-    OsQueueHandle queue = NULL;
-    uint32_t id = 0U;
-    int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
-    OsStatus status = OS_STATUS_OK;
-    OS_ABI_UNUSED();
-
-    if (result < 0)
-    {
-        OS_HOST_RETURN(result);
-    }
-    if (item_size == 0U || capacity == 0U)
-    {
-        OS_HOST_RETURN(-WR_EINVAL);
-    }
-    if (os_abi_open_named(OS_OBJECT_QUEUE, name, name_length, &id))
-    {
-        queue = os_queue_find_by_id(id);
-        if (os_queue_get_space(queue) + os_queue_get_count(queue) != capacity ||
-            os_queue_get_item_size(queue) != item_size)
-        {
-            os_object_release(OS_OBJECT_QUEUE, id);
-            OS_HOST_RETURN(-WR_EMISMATCH);
-        }
-        OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_QUEUE, id));
-    }
-    status = os_queue_create(&queue, item_size, capacity);
-    if (status != OS_STATUS_OK)
-    {
-        OS_HOST_RETURN(hw_abi_error(status));
-    }
-    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_QUEUE, os_queue_get_id(queue), name, name_length));
-}
-
-/* Send or receive one item through guest memory at item_address. */
-static int32_t os_abi_queue_transfer(int32_t handle, uint32_t item_address, uint32_t timeout_ms,
-                                     uint32_t* raw_return, uint8_t receive)
-{
-    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_QUEUE);
-    OsQueueHandle queue = entry != NULL ? os_queue_find_by_id(entry->id) : NULL;
-    OsGuestBuffer item;
-    OsStatus status = OS_STATUS_OK;
-
-    if (queue == NULL)
-    {
-        return -WR_EBADH;
-    }
-    /* A sent item is read now; a received one is written where it arrives. */
-    if (receive)
-    {
-        status = os_guest_check(item_address, os_queue_get_item_size(queue));
-        memset(&item, 0, sizeof(item));
-    }
-    else
-    {
-        status = os_guest_buffer_open(&item, item_address, os_queue_get_item_size(queue), OS_GUEST_IN);
-    }
-    if (status != OS_STATUS_OK)
-    {
-        return HW_GUEST_BUFFER_ERROR(status);
-    }
-    if (os_guest_begin(raw_return) != OS_STATUS_OK)
-    {
-        os_guest_buffer_drop(&item);
-        return -WR_EFAULT;
-    }
-    if (receive)
-    {
-        status = os_queue_receive_wait_guest(queue, item_address, timeout_ms);
-    }
-    else
-    {
-        status = os_queue_send_wait(queue, item.data, timeout_ms);
-        os_guest_buffer_drop(&item);
-    }
-    /* Without a timeout the caller only tries: say why it could not. */
-    if (timeout_ms == 0U && status == OS_STATUS_TIMEOUT)
-    {
-        return receive ? -WR_EEMPTY : -WR_EFULL;
-    }
-    return hw_abi_error(status);
-}
-
-static OS_HOST_FUNCTION(os_abi_queue_send)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OS_HOST_ARG(uint32_t, item_address);
-    OS_HOST_ARG(uint32_t, timeout_ms);
-    int32_t result = 0;
-    OS_ABI_UNUSED();
-
-    result = os_abi_queue_transfer(handle, item_address, timeout_ms, (uint32_t*)raw_return, 0U);
-    *raw_return = result;
-    return os_guest_end();
-}
-
-static OS_HOST_FUNCTION(os_abi_queue_receive)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OS_HOST_ARG(uint32_t, item_address);
-    OS_HOST_ARG(uint32_t, timeout_ms);
-    int32_t result = 0;
-    OS_ABI_UNUSED();
-
-    result = os_abi_queue_transfer(handle, item_address, timeout_ms, (uint32_t*)raw_return, 1U);
-    *raw_return = result;
-    return os_guest_end();
-}
-
-/* ---------------------------------------------------------------------------
- * timer
- * ------------------------------------------------------------------------ */
-
-static OsTimerHandle os_abi_timer(int32_t handle)
-{
-    OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_TIMER);
-    return entry != NULL ? os_timer_find_by_id(entry->id) : NULL;
-}
-
-static OS_HOST_FUNCTION(os_abi_timer_create)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(uint32_t, period_ms);
-    OS_HOST_ARG(uint32_t, flags);
-    OsTimerHandle timer = NULL;
-    OsStatus status = OS_STATUS_OK;
-    OS_ABI_UNUSED();
-
-    if ((flags & ~WR_TIMER_PERIODIC) != 0U)
-    {
-        OS_HOST_RETURN(-WR_EINVAL);
-    }
-    status = os_timer_create_counting(&timer, period_ms, (flags & WR_TIMER_PERIODIC) != 0U);
-    if (status != OS_STATUS_OK)
-    {
-        OS_HOST_RETURN(hw_abi_error(status));
-    }
-    OS_HOST_RETURN(os_abi_adopt(OS_OBJECT_TIMER, os_timer_get_id(timer), NULL, 0U));
-}
-
-static OS_HOST_FUNCTION(os_abi_timer_start)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OsTimerHandle timer = os_abi_timer(handle);
-    OS_ABI_UNUSED();
-
-    OS_HOST_RETURN(timer != NULL ? hw_abi_error(os_timer_start(timer)) : -WR_EBADH);
-}
-
-static OS_HOST_FUNCTION(os_abi_timer_stop)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OsTimerHandle timer = os_abi_timer(handle);
-    OS_ABI_UNUSED();
-
-    OS_HOST_RETURN(timer != NULL ? hw_abi_error(os_timer_stop(timer)) : -WR_EBADH);
-}
-
-static OS_HOST_FUNCTION(os_abi_timer_set_period)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OS_HOST_ARG(uint32_t, period_ms);
-    OsTimerHandle timer = os_abi_timer(handle);
-    OS_ABI_UNUSED();
-
-    OS_HOST_RETURN(timer != NULL ? hw_abi_error(os_timer_change_period(timer, period_ms)) : -WR_EBADH);
-}
-
-static OS_HOST_FUNCTION(os_abi_timer_read)
-{
-    OS_HOST_RETURNS(int32_t);
-    OS_HOST_ARG(int32_t, handle);
-    OsTimerHandle timer = os_abi_timer(handle);
-    uint32_t expirations = 0U;
-    OS_ABI_UNUSED();
-
-    if (timer == NULL)
-    {
-        OS_HOST_RETURN(-WR_EBADH);
-    }
-    expirations = os_timer_take_expirations(timer);
-    OS_HOST_RETURN((int32_t)(expirations > 0x7FFFFFFFU ? 0x7FFFFFFFU : expirations));
 }
 
 /* ---------------------------------------------------------------------------
@@ -1065,7 +597,6 @@ static OS_HOST_FUNCTION(os_abi_proc_parent)
     OS_HOST_RETURN((int32_t)os_current_parent_id());
 }
 
-
 /* ---------------------------------------------------------------------------
  * Linking
  * ------------------------------------------------------------------------ */
@@ -1075,7 +606,7 @@ typedef struct OsAbiImport
     const char* module;
     const char* name;
     const char* signature;
-    OsHostImportFunction function;
+    WmHostFunction function;
     /* ABI minor version that added the call; kernel interfaces only. */
     uint8_t since;
 } OsAbiImport;
@@ -1092,27 +623,6 @@ typedef struct OsAbiImport
 static const OsAbiImport g_abi_imports[] =
 {
     { WR_MODULE("handle"), "close", "i(i)", os_abi_handle_close, 0U },
-
-    { WR_MODULE("sync"), "mutex-create", "i(ii)", os_abi_mutex_create, 0U },
-    { WR_MODULE("sync"), "mutex-lock", "i(ii)", os_abi_mutex_lock, 0U },
-    { WR_MODULE("sync"), "mutex-unlock", "i(i)", os_abi_mutex_unlock, 0U },
-    { WR_MODULE("sync"), "semaphore-create", "i(iiii)", os_abi_semaphore_create, 0U },
-    { WR_MODULE("sync"), "semaphore-take", "i(ii)", os_abi_semaphore_take, 0U },
-    { WR_MODULE("sync"), "semaphore-give", "i(i)", os_abi_semaphore_give, 0U },
-    { WR_MODULE("sync"), "event-create", "i(ii)", os_abi_event_create, 0U },
-    { WR_MODULE("sync"), "event-set", "i(ii)", os_abi_event_set, 0U },
-    { WR_MODULE("sync"), "event-clear", "i(ii)", os_abi_event_clear, 0U },
-    { WR_MODULE("sync"), "event-get", "i(i)", os_abi_event_get, 0U },
-    { WR_MODULE("sync"), "event-wait", "i(iiii)", os_abi_event_wait, 0U },
-    { WR_MODULE("sync"), "queue-create", "i(iiii)", os_abi_queue_create, 0U },
-    { WR_MODULE("sync"), "queue-send", "i(iii)", os_abi_queue_send, 0U },
-    { WR_MODULE("sync"), "queue-receive", "i(iii)", os_abi_queue_receive, 0U },
-
-    { WR_MODULE("timer"), "create", "i(ii)", os_abi_timer_create, 0U },
-    { WR_MODULE("timer"), "start", "i(i)", os_abi_timer_start, 0U },
-    { WR_MODULE("timer"), "stop", "i(i)", os_abi_timer_stop, 0U },
-    { WR_MODULE("timer"), "set-period", "i(ii)", os_abi_timer_set_period, 0U },
-    { WR_MODULE("timer"), "read", "i(i)", os_abi_timer_read, 0U },
 
     { WR_MODULE("wait"), "any", "i(iii)", os_abi_wait_any, 0U },
 
@@ -1192,9 +702,9 @@ static WmResult os_abi_absent_function(const WmModule* program, const char* name
     signature[length] = '\0';
     if (result_count != 1U || results[0] != WM_I32)
     {
-        return os_host_function(signature, os_abi_absent_quiet, out);
+        return wm_host_function_shared(signature, os_abi_absent_quiet, out);
     }
-    return os_host_function(signature, os_abi_absent, out);
+    return wm_host_function_shared(signature, os_abi_absent, out);
 }
 
 /*
@@ -1234,7 +744,28 @@ static WmResult os_abi_resolve(const WmModule* program, const char* module, uint
         known = 1U;
         if (os_name_is(name, name_length, import->name) && (!kernel || minor >= import->since))
         {
-            return os_host_function(import->signature, import->function, out);
+            return wm_host_function_shared(import->signature, import->function, out);
+        }
+    }
+    /* The calls of the kinds of objects that came in. */
+    for (index = OS_OBJECT_QUEUE; versioned && index <= OS_OBJECT_TIMER; ++index)
+    {
+        const OsAbiInterface* abi = OS_KIND(index) != NULL ? &OS_KIND(index)->abi : NULL;
+        if (abi == NULL)
+        {
+            continue;
+        }
+        if (!os_name_is(interface, interface_length, abi->interface))
+        {
+            continue;
+        }
+        known = 1U;
+        for (uint32_t call = 0U; call < abi->count; ++call)
+        {
+            if (os_name_is(name, name_length, abi->calls[call].name) && minor >= abi->calls[call].since)
+            {
+                return wm_host_function_shared(abi->calls[call].signature, abi->calls[call].function, out);
+            }
         }
     }
     if (!versioned)
@@ -1251,7 +782,7 @@ static WmResult os_abi_resolve(const WmModule* program, const char* module, uint
         const HwDriverCall* call = hw_driver_find_call(interface, interface_length, name, name_length, minor, &offered);
         if (call != NULL)
         {
-            return os_host_function(call->signature, call->function, out);
+            return wm_host_function_shared(call->signature, call->function, out);
         }
         if (offered)
         {
@@ -1261,5 +792,5 @@ static WmResult os_abi_resolve(const WmModule* program, const char* module, uint
     return os_abi_absent_function(program, name, out);
 }
 
-/* The kernel's interfaces and the devices' as a table of imports (decision 20): os_init adds it first. */
-OsImports os_abi_imports = {NULL, NULL, 0U, os_abi_resolve, NULL};
+/* The kernel's interfaces and the devices' as a table of imports (decision 20): os_init attaches it first. */
+const WmHostImports os_abi_imports = {&wm_host_imports_first, NULL, NULL, 0U, os_abi_resolve};

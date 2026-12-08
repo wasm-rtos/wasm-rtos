@@ -24,27 +24,16 @@ static OsStatus os_snapshot_stream_status(const OsSnapshotStream* stream, WmResu
 
 uint8_t os_task_snapshot_is_busy(OsTaskHandle task)
 {
-    OsTimerHandle timer = NULL;
-
     if (task == NULL)
     {
         return 0U;
     }
-
     if (task->state == OS_TASK_WAITING || task->wait_type != OS_TASK_WAIT_NONE)
     {
         return 1U;
     }
-
-    for (OS_EACH(timer, OS_OBJECT_TIMER))
-    {
-        if (timer->target_task == task)
-        {
-            return 1U;
-        }
-    }
-
-    return 0U;
+    /* An object that holds it (a timer aimed at it). */
+    return os_kinds_hold(task);
 }
 
 /* Whether a task's runtime may be saved to or loaded from a snapshot now. */
