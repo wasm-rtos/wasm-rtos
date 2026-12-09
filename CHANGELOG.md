@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **The scheduler no longer runs the clock's events when the millisecond has
+  not changed** (decision 24): a poll in the same millisecond, and
+  `os_schedule` without a clock, do nothing. A hardware wakeup that fired
+  before the millisecond turned is armed again by `os_clock_wakeup`. A
+  queue's round trip: computer 169 → 145 us, Black Pill 73 → 59 ms for 500.
+
 - **A system is a list of parts** (decision 23; the engine's decision 35):
   `os_init(parts, count)` takes everything a host used to add by a call,
   as constant structures whose first field is their kind and a list of

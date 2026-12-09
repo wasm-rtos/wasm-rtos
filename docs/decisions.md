@@ -2471,3 +2471,59 @@ its shutdown and its save.
   `-Werror`; `page_stores` attaches the first store from the list and a
   second later.
 
+## 24. Nothing comes due within a millisecond
+
+**Decided (2026-12-09), built.** The clock's events (timers, drivers'
+time, waits that time out, priorities, the hardware alarm) run only when
+the clock has moved.
+
+### Problem
+
+Every poll of the clock ran them, also when the millisecond had not
+changed: twice for each slice the scheduler runs, the busiest path of the
+kernel, to find nothing new.
+
+### Decision
+
+- **The rule**: every deadline is set at least one millisecond ahead. A
+  wait with a timeout of 0 answers at once and never waits (queues,
+  semaphores, mutexes, events, notifications, `wait_any`, children,
+  devices through signals); `os_task_delay(0)` yields; a period that has
+  already passed returns at once; timers have a period of at least 1. So
+  between two polls in the same millisecond nothing can come due, and
+  `os_update_time_ms` does nothing then; `os_schedule` without a clock
+  does nothing either (`os_tick` moves time and runs the events).
+- **What else the events did** is done where state changes: every call
+  that wakes, blocks or ends a task recounts the tasks, recomputes
+  inherited priorities and preempts. A timer whose task died is freed at
+  the next millisecond.
+- **The hardware alarm**: a wakeup that fires before the millisecond
+  turned found the alarm spent and nothing to rearm it; `os_clock_wakeup`
+  arms it again itself.
+- **New code keeps the rule**: a deadline at the current millisecond
+  would wait until the clock moves.
+
+### Instead
+
+- **A flag "something changed"** set by every call that touches a wait:
+  one more thing to keep right everywhere, for nothing the rule does not
+  already give.
+
+### Measured
+
+500 round trips through a queue between two programs (the board checks):
+
+- Computer (Mac): 169 → 145 us, the median of 301 runs.
+- Black Pill: 73 → 59 ms (before decision 23: 69); CoreMark and fib(24)
+  the same.
+- ESP32, five layouts of the same code in flash (as built, functions
+  aligned to 16, 32, 64, 256 bytes of padding before the library): 106 →
+  42, 34 → 29, 94 → 102, 130 → 46, 106 → 56 ms; median 106 → 46. The
+  spread between layouts is the flash cache's, larger than the change.
+
+### Checks
+
+- wasm-rtos-tests, all, also with every memory paged; `software_timer`:
+  a hardware wakeup in the same millisecond rearms the same deadline
+  (fails without the rearm in `os_clock_wakeup`).
+- Board checks: ESP32 27/27, Black Pill 25/25, nothing leaked.

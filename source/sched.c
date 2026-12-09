@@ -71,6 +71,8 @@ OsStatus os_clock_poll(void)
 
 OsStatus os_clock_wakeup(void)
 {
+    OsStatus status = OS_STATUS_OK;
+
     if (!os_clock_is_tickless())
     {
         return OS_STATUS_UNSUPPORTED;
@@ -78,7 +80,10 @@ OsStatus os_clock_wakeup(void)
 
     g_os.clock_wakeup_armed = 0U;
     g_os.clock_armed_tick_ms = 0U;
-    return os_clock_poll();
+    status = os_clock_poll();
+    /* A wakeup that came before the millisecond turned is armed again. */
+    os_clock_rearm();
+    return status;
 }
 
 uint8_t os_clock_is_tickless(void)
@@ -119,13 +124,10 @@ OsStatus os_update_time_ms(uint32_t now_ms)
         uint32_t elapsed_ms = now_ms - g_os.last_time_update_ms;
         g_os.last_time_update_ms = now_ms;
 
+        /* Nothing comes due within a millisecond: every deadline is set at least one ahead (decision 24). */
         if (elapsed_ms > 0U)
         {
             os_advance_tick_ms(elapsed_ms);
-        }
-        else
-        {
-            os_update_time_events();
         }
     }
 
@@ -209,14 +211,7 @@ OsStatus os_schedule(void)
         g_os.page->poll();
     }
 
-    if (g_clock_port->now_ms != NULL)
-    {
-        (void)os_clock_poll();
-    }
-    else
-    {
-        os_update_time_events();
-    }
+    (void)os_clock_poll();
 
     if (g_os.proc != NULL)
     {
