@@ -34,7 +34,7 @@ static void os_text_append(char* text, size_t* used, const char* part)
  * A failure in words: its reason's text when a table of texts is listed,
  * or its code and reason as numbers ("failed" for none) in number.
  */
-static const char* os_failure_text(int result, uint32_t reason, char number[32])
+static const char* os_failure_text(int result, uint32_t reason, char number[48])
 {
     const char* text = wm_reason_text(reason);
     if (result >= 0)
@@ -45,7 +45,7 @@ static const char* os_failure_text(int result, uint32_t reason, char number[32])
     {
         return text;
     }
-    (void)snprintf(number, 32, "error %d, reason 0x%04x", result, (unsigned)reason);
+    (void)snprintf(number, 48, "error %d, reason 0x%04x", result, (unsigned)reason);
     return number;
 }
 
@@ -56,7 +56,7 @@ static const char* os_failure_text(int result, uint32_t reason, char number[32])
 void os_task_record_error(OsTaskHandle task)
 {
     char text[OS_TASK_ERROR_MAX];
-    char number[32];
+    char number[48];
     size_t used = 0U;
     char* copy = NULL;
 
