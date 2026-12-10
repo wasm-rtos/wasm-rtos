@@ -158,6 +158,9 @@ in a decision or a README.
 - **Experiments on copies**, never in a repository's files.
 - **Measure, do not guess**: a cause or a cost is stated after measuring
   the thing itself, not a leftover of another test.
+- **A rejected idea is written down**: what was tried, its numbers and
+  why it lost go into that repository's `docs/experiments.md` (started
+  when a repository has none), so nobody tries it again without knowing.
 
 ## 5. Measuring
 
