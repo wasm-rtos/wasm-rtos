@@ -450,5 +450,5 @@ static int os_processes_attach(const WmPart* part)
     return 0;
 }
 
-static const WmPartKind os_processes_kind = {"processes", os_processes_attach, NULL};
+static const WmPartKind os_processes_kind = {"processes", os_processes_attach, NULL, 0};
 const WmPart os_processes = &os_processes_kind;

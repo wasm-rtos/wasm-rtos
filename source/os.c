@@ -65,7 +65,7 @@ int os_init(const WmPart* const* parts, uint32_t count)
     g_os.next_wait_sequence = 1U;
     g_os.initialized = 1U;
     os_clear_last_error();
-    /* The host's list first (an allocator in it must come before anything is made), then the kernel's own. */
+    /* The host's list first: an allocator in it, wherever listed, attaches before anything is allocated. */
     if ((result = wm_parts_attach(parts, count)) != 0 || (result = wm_part_attach(&os_abi_imports.part)) != 0 ||
         (result = wm_part_attach(&g_os_store_limit.part)) != 0)
     {
@@ -333,5 +333,5 @@ static int os_loader_attach(const WmPart* part)
     return os_part_result(os_loader_add((const OsLoader*)part));
 }
 
-const WmPartKind os_output_port = {"output port", os_output_attach, os_output_detach};
-const WmPartKind os_loader = {"loader", os_loader_attach, NULL};
+const WmPartKind os_output_port = {"output port", os_output_attach, os_output_detach, 0};
+const WmPartKind os_loader = {"loader", os_loader_attach, NULL, 0};

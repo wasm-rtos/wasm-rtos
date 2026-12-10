@@ -16,5 +16,5 @@ static int os_all_objects_attach(const WmPart* part)
     return 0;
 }
 
-static const WmPartKind os_all_objects_kind = {"all kernel objects", os_all_objects_attach, NULL};
+static const WmPartKind os_all_objects_kind = {"all kernel objects", os_all_objects_attach, NULL, 0};
 const WmPart os_all_objects = &os_all_objects_kind;

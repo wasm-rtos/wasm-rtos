@@ -350,5 +350,5 @@ static int os_compressed_store_attach(const WmPart* part)
     return os_part_result(status != 0 ? status : os_page_store_add(&g_compressed_store, own->priority));
 }
 
-const WmPartKind os_compressed_store = {"compressed page store", os_compressed_store_attach, NULL};
+const WmPartKind os_compressed_store = {"compressed page store", os_compressed_store_attach, NULL, 0};
 

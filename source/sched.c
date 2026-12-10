@@ -1164,4 +1164,4 @@ static int os_clock_detach(const WmPart* part)
     return 0;
 }
 
-const WmPartKind os_clock_port = {"clock port", os_clock_attach, os_clock_detach};
+const WmPartKind os_clock_port = {"clock port", os_clock_attach, os_clock_detach, 0};

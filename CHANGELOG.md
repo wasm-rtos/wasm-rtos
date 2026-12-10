@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Parts' kinds have `first`** (wasm-rtos-vm decision 38): every kind sets
+  it, 0; the engine attaches allocators first wherever they are listed, so
+  the host's list for `os_init` may name its allocator anywhere.
+
 - **Errors are the engine's codes** (wasm-rtos-vm decision 37): `OsStatus` and
   `OS_STATUS_...` are gone, every call returns 0 or `-WM_E...`; the kernel's
   reasons are 0x2000 on (`os_reasons.def`), their texts the part
