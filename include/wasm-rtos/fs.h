@@ -40,14 +40,14 @@ typedef struct OsFsDirEntry
 /*
  * A file system driver. Paths are relative to the mount point, use '/' as
  * separator, have no leading or trailing '/', and "" names the mount root.
- * Status codes: OS_STATUS_FILE_NOT_FOUND, OS_STATUS_NOT_A_DIRECTORY,
- * OS_STATUS_IS_A_DIRECTORY, OS_STATUS_END_OF_DIRECTORY.
+ * Status codes: -WM_ENOTFOUND, -WM_ENOTDIR,
+ * -WM_EISDIR, -WM_ENOTFOUND.
  */
 typedef struct OsFsDriver
 {
-    OsStatus (*stat)(void* context, const char* path, OsFsStat* out_stat);
-    OsStatus (*open)(void* context, const char* path, void** out_handle);
-    OsStatus (*read)(
+    int (*stat)(void* context, const char* path, OsFsStat* out_stat);
+    int (*open)(void* context, const char* path, void** out_handle);
+    int (*read)(
         void* context,
         void* handle,
         uint64_t offset,
@@ -57,7 +57,7 @@ typedef struct OsFsDriver
     );
     void (*close)(void* context, void* handle);
     /* Entry number index of directory path, in a stable order. */
-    OsStatus (*read_dir)(void* context, const char* path, uint32_t index, OsFsDirEntry* out_entry);
+    int (*read_dir)(void* context, const char* path, uint32_t index, OsFsDirEntry* out_entry);
     /* Optional: the file contents in addressable memory, or NULL. */
     const uint8_t* (*map)(void* context, void* handle, uint64_t* out_size);
 } OsFsDriver;
@@ -84,8 +84,8 @@ typedef struct OsTar
     uint32_t size;
 } OsTar;
 extern const WmPartKind os_mount, os_tar;
-OsStatus os_fs_stat(const char* path, OsFsStat* out_stat);
-OsStatus os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry);
+int os_fs_stat(const char* path, OsFsStat* out_stat);
+int os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry);
 
 
 /*
@@ -103,13 +103,13 @@ typedef struct OsFsImage
     uint8_t* copy;
 } OsFsImage;
 
-OsStatus os_fs_image_open(const char* path, OsFsImage* out_image);
+int os_fs_image_open(const char* path, OsFsImage* out_image);
 /* Whether the file at path holds exactly these bytes: compared in pieces, never copied whole. */
 uint8_t os_fs_file_matches(const char* path, const uint8_t* bytes, uint32_t size);
 void os_fs_image_close(OsFsImage* image);
 
 /* The WASI file call an import names, answered by the virtual file system, or *out NULL. */
-WmResult os_fs_resolve_wasi(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
+int os_fs_resolve_wasi(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
                             WmFunc** out);
 /* WASI errno for a write to fd other than stdout and stderr: files are read only. */
 uint16_t os_fs_write_error(uint32_t fd);

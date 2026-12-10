@@ -95,11 +95,11 @@ static void os_profile_slice(OsTaskHandle task, uint32_t start)
 
 static const OsProfileHooks g_profile_hooks = {os_profile_now, os_profile_imported, os_profile_slice};
 
-OsStatus os_profile_add(OsProfile* profile)
+int os_profile_add(OsProfile* profile)
 {
     if (profile == NULL || profile->now == NULL || profile->per_us == 0U)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     profile->call_count = profile->sample_count = profile->lost = 0U;
     profile->run = 0U;
@@ -107,7 +107,7 @@ OsStatus os_profile_add(OsProfile* profile)
     g_profile = profile;
     (void)wm_part_attach(&g_vm_profile.part);
     g_os.profile = &g_profile_hooks;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /* Microseconds of the profile's clock units. */
@@ -204,7 +204,7 @@ void os_profile_report(void (*line)(void* context, const char* text), void* cont
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static WmResult os_profile_attach(const WmPart* part)
+static int os_profile_attach(const WmPart* part)
 {
     return os_part_result(os_profile_add((OsProfile*)(uintptr_t)part));
 }

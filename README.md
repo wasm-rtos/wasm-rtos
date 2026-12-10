@@ -110,7 +110,7 @@ carries only what the list names (decision 20; the engine's decision 35):
 the objects programs share (`os_all_objects`, or `os_queues`,
 `os_mutexes`...), WASI (`os_wasi`), a file system (`OsMount`, `OsTar`),
 processes (`os_processes`; not listed, `os_task_spawn*` answer
-`OS_STATUS_UNSUPPORTED` and the guest's `proc` spawn, wait and kill
+`-WM_EUNSUPPORTED` and the guest's `proc` spawn, wait and kill
 `-WR_EUNSUPPORTED`), paging and swap (`OsPageStore`), code images
 (`OsCodeStore`), the interpreter's register loop and paging (`wm_fast`,
 `wm_paging`), the board (hw), tables of host functions (`WmHostImports`).
@@ -150,25 +150,13 @@ detail, and also holds what only the kernel's own parts use.
 ### Results and handles
 
 ```c
-typedef HwStatus OsStatus;   /* OS_STATUS_OK is 0 */
-#define OS_STATUS_OK                    HW_STATUS_OK
-#define OS_STATUS_ERROR                 HW_STATUS_ERROR
-#define OS_STATUS_INVALID_ARGUMENT      HW_STATUS_INVALID_ARGUMENT
-#define OS_STATUS_OUT_OF_MEMORY         HW_STATUS_OUT_OF_MEMORY
-#define OS_STATUS_WASM_ERROR            HW_STATUS_WASM_ERROR         /* the program's: os_get_last_error_result */
-#define OS_STATUS_TASK_DEAD             HW_STATUS_TASK_DEAD
-#define OS_STATUS_TASK_NOT_FOUND        HW_STATUS_TASK_NOT_FOUND
-#define OS_STATUS_NO_READY_TASKS        HW_STATUS_NO_READY_TASKS     /* os_schedule: nothing to run now */
-#define OS_STATUS_BUFFER_TOO_SMALL      HW_STATUS_BUFFER_TOO_SMALL
-#define OS_STATUS_UNSUPPORTED           HW_STATUS_UNSUPPORTED
-#define OS_STATUS_OUT_OF_BOUNDS         HW_STATUS_OUT_OF_BOUNDS
-#define OS_STATUS_QUEUE_FULL            HW_STATUS_QUEUE_FULL
-#define OS_STATUS_QUEUE_EMPTY           HW_STATUS_QUEUE_EMPTY
-#define OS_STATUS_TIMEOUT               HW_STATUS_TIMEOUT
-#define OS_STATUS_BUSY                  HW_STATUS_BUSY
-#define OS_STATUS_LIMIT_REACHED         HW_STATUS_LIMIT_REACHED
-#define OS_STATUS_FILE_NOT_FOUND        HW_STATUS_FILE_NOT_FOUND
-#define OS_STATUS_READ_ONLY             HW_STATUS_READ_ONLY
+/* Every call returns an int: 0, or -WM_E... of wm.h, the same codes as the engine and the devices, */
+/* the programs' WR_E... numbers (wasm-rtos-vm decision 37); why in wm_last_reason(). */
+/*   -WM_ENOMEM out of memory, -WM_EBADPROGRAM a program that cannot be loaded (os_get_last_error_result), */
+/*   -WM_EBADH no such task or object, -WM_ETIMEOUT, -WM_EFULL, -WM_EEMPTY, -WM_ELIMIT, -WM_EBUSY, ... */
+enum { OS_REASON_NOT_IN_BUILD = 0x2001, OS_REASON_TAKEN /* ... */ };   /* the kernel's own reasons (os_reasons.def) */
+extern const WmReasonTexts os_error_texts;   /* their texts, a part: not listed, none */
+#define OS_NOT_MINE 1                        /* a loader's build: not this loader's module, the next is asked */
 
 typedef struct OsTask* OsTaskHandle;
 typedef struct OsQueue* OsQueueHandle;
@@ -197,9 +185,9 @@ typedef struct OsValue
 ### Start, time and output
 
 ```c
-OsStatus os_init(const WmPart* const* parts, uint32_t count);   /* the kernel, then the parts in order */
+int      os_init(const WmPart* const* parts, uint32_t count);   /* the kernel, then the parts in order */
 void     os_shutdown(void);                                /* detaches every part, the last first */
-OsStatus os_schedule(void);   /* run the programs, a slice at a time */
+int      os_schedule(void);   /* run the programs, a slice at a time */
 /* Parts of the interpreter (wasm-rtos-vm): wm_fast, its register loop, programs 2-3 times faster
  * (not listed: they run in place, it is not linked); wm_paging, memory in frames when the heap has
  * no block that large (a page store brings it in; not listed: memory is one block). */
@@ -216,8 +204,8 @@ typedef struct OsClockPort
     OsClockCancelWakeupFunction cancel_wakeup;
     void* context;
 } OsClockPort;
-OsStatus os_clock_poll(void);     /* the clock moved: due timers and wakeups */
-OsStatus os_clock_wakeup(void);   /* the wakeup armed fired */
+int      os_clock_poll(void);     /* the clock moved: due timers and wakeups */
+int      os_clock_wakeup(void);   /* the wakeup armed fired */
 void     os_tick(uint32_t milliseconds);   /* or drive time yourself */
 uint32_t os_get_tick_ms(void);
 uint32_t os_get_next_wakeup_ms(void);      /* OS_WAIT_FOREVER: nothing due */
@@ -260,33 +248,33 @@ typedef enum OsTaskExitReason
 } OsTaskExitReason;
 
 /* A task of the bytes, which the host keeps; entry NULL: _start, app_main or main; stack_size 0: the program's. */
-OsStatus os_task_create(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
+int      os_task_create(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
                         const char* entry_function_name, const char* task_name, uint32_t stack_size,
                         uint32_t priority);
-OsStatus os_task_create_with_args(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
+int      os_task_create_with_args(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
                                   const char* entry_function_name, OsValue* entry_args, uint32_t entry_arg_count,
                                   const char* task_name, uint32_t stack_size, uint32_t priority);
-/* Processes: the part os_processes; not listed, the calls below answer OS_STATUS_UNSUPPORTED. */
+/* Processes: the part os_processes; not listed, the calls below answer -WM_EUNSUPPORTED. */
 /* A process, with arguments: from bytes, or from a file (its processes share one program). */
-OsStatus os_task_spawn(OsTaskHandle* out_task, const uint8_t* wasm_bytes, uint32_t wasm_size,
+int      os_task_spawn(OsTaskHandle* out_task, const uint8_t* wasm_bytes, uint32_t wasm_size,
                        const char* const* argv, uint32_t argc, uint32_t priority, uint32_t stack_size);
-OsStatus os_task_spawn_path(OsTaskHandle* out_task, const char* path, const char* const* argv, uint32_t argc,
+int      os_task_spawn_path(OsTaskHandle* out_task, const char* path, const char* const* argv, uint32_t argc,
                             uint32_t priority, uint32_t stack_size);
-OsStatus os_task_delete(OsTaskHandle task);
+int      os_task_delete(OsTaskHandle task);
 
-OsStatus os_task_suspend(OsTaskHandle task);
-OsStatus os_task_resume(OsTaskHandle task);
-OsStatus os_task_abort_wait(OsTaskHandle task);   /* its wait ends with -WR_EABORTED */
-OsStatus os_task_set_priority(OsTaskHandle task, uint32_t priority);
+int      os_task_suspend(OsTaskHandle task);
+int      os_task_resume(OsTaskHandle task);
+int      os_task_abort_wait(OsTaskHandle task);   /* its wait ends with -WR_EABORTED */
+int      os_task_set_priority(OsTaskHandle task, uint32_t priority);
 uint32_t os_task_get_priority(OsTaskHandle task);        /* raised while it holds a mutex a higher one waits for */
 uint32_t os_task_get_base_priority(OsTaskHandle task);
 
 OsTaskState      os_task_get_state(OsTaskHandle task);
 OsTaskExitReason os_task_get_exit_reason(OsTaskHandle task);
 uint32_t         os_task_get_exit_code(OsTaskHandle task);
-OsStatus         os_task_get_return_value(OsTaskHandle task, OsValue* out_value);
+int              os_task_get_return_value(OsTaskHandle task, OsValue* out_value);
 uint32_t         os_task_get_return_value_count(OsTaskHandle task);
-OsStatus         os_task_get_return_values(OsTaskHandle task, OsValue* out_values, uint32_t max_values,
+int              os_task_get_return_values(OsTaskHandle task, OsValue* out_values, uint32_t max_values,
                                            uint32_t* out_value_count);
 
 uint32_t     os_task_get_id(OsTaskHandle task);
@@ -298,8 +286,8 @@ const char*  os_task_get_app_name(OsTaskHandle task);   /* from the program's me
 uint32_t     os_get_task_count(void);
 
 /* The program's memory, by its addresses. */
-OsStatus os_task_read_memory(OsTaskHandle task, uint32_t wasm_address, uint8_t* out_buffer, uint32_t byte_count);
-OsStatus os_task_write_memory(OsTaskHandle task, uint32_t wasm_address, const uint8_t* buffer, uint32_t byte_count);
+int      os_task_read_memory(OsTaskHandle task, uint32_t wasm_address, uint8_t* out_buffer, uint32_t byte_count);
+int      os_task_write_memory(OsTaskHandle task, uint32_t wasm_address, const uint8_t* buffer, uint32_t byte_count);
 ```
 
 ### Queues
@@ -309,12 +297,12 @@ themselves ([the program interface](#program-interface)); the host passes
 data to and from programs through queues.
 
 ```c
-OsStatus os_queue_create(OsQueueHandle* out_queue, uint32_t item_size, uint32_t item_count);
+int      os_queue_create(OsQueueHandle* out_queue, uint32_t item_size, uint32_t item_count);
 void     os_queue_delete(OsQueueHandle queue);
-OsStatus os_queue_set_name(OsQueueHandle queue, const char* name);   /* programs open it by this name */
-OsStatus os_queue_send(OsQueueHandle queue, const void* item);       /* OS_STATUS_QUEUE_FULL */
-OsStatus os_queue_receive(OsQueueHandle queue, void* out_item);      /* OS_STATUS_QUEUE_EMPTY */
-OsStatus os_queue_receive_wait(OsQueueHandle queue, void* out_item, uint32_t timeout_ms);   /* from a task */
+int      os_queue_set_name(OsQueueHandle queue, const char* name);   /* programs open it by this name */
+int      os_queue_send(OsQueueHandle queue, const void* item);       /* -WM_EFULL */
+int      os_queue_receive(OsQueueHandle queue, void* out_item);      /* -WM_EEMPTY */
+int      os_queue_receive_wait(OsQueueHandle queue, void* out_item, uint32_t timeout_ms);   /* from a task */
 uint32_t os_queue_get_count(OsQueueHandle queue);
 ```
 
@@ -340,9 +328,9 @@ OsTaskHandle os_task_get_current(void);       /* inside a host function: the tas
 /* One that makes the program wait: os_host_wait_begin(raw_return), then a waiting call
  * (os_queue_receive_wait, os_task_delay_ms), and return os_host_wait_end(); the program blocks,
  * the others run, and the result slot gets the wait's status when it wakes. */
-OsStatus os_host_wait_begin(uint32_t* result_slot);
-WmResult os_host_wait_end(void);
-OsStatus os_task_delay_ms(uint32_t delay_ms);
+int      os_host_wait_begin(uint32_t* result_slot);
+int os_host_wait_end(void);
+int      os_task_delay_ms(uint32_t delay_ms);
 
 /* Writing one:
  *   OS_HOST_FUNCTION(name)                  declares it
@@ -381,18 +369,18 @@ typedef struct OsFsDirEntry
 
 typedef struct OsFsDriver
 {
-    OsStatus (*stat)(void* context, const char* path, OsFsStat* out_stat);
-    OsStatus (*open)(void* context, const char* path, void** out_handle);
-    OsStatus (*read)(void* context, void* handle, uint64_t offset, void* buffer, uint32_t length,
+    int      (*stat)(void* context, const char* path, OsFsStat* out_stat);
+    int      (*open)(void* context, const char* path, void** out_handle);
+    int      (*read)(void* context, void* handle, uint64_t offset, void* buffer, uint32_t length,
                      uint32_t* out_read);
     void (*close)(void* context, void* handle);
-    OsStatus (*read_dir)(void* context, const char* path, uint32_t index, OsFsDirEntry* out_entry);
+    int      (*read_dir)(void* context, const char* path, uint32_t index, OsFsDirEntry* out_entry);
     const uint8_t* (*map)(void* context, void* handle, uint64_t* out_size);   /* optional: in addressable memory */
 } OsFsDriver;
 /* mounted at "/sd", "/apps"; unmounted when detached */
 typedef struct OsMount { WmPart part; const char* path; const OsFsDriver* driver; void* context; } OsMount;   /* os_mount */
-OsStatus os_fs_stat(const char* path, OsFsStat* out_stat);
-OsStatus os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry);   /* entry index, in a stable order */
+int      os_fs_stat(const char* path, OsFsStat* out_stat);
+int      os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry);   /* entry index, in a stable order */
 
 /* a read-only ustar archive, served in place */
 typedef struct OsTar { WmPart part; const char* path; const uint8_t* image; uint32_t size; } OsTar;   /* os_tar */
@@ -412,22 +400,22 @@ typedef struct OsPageStore
     void* context;
     uint32_t slots;
     uint32_t ram_frames;   /* frames kept in RAM; 0: as many as the heap holds */
-    OsStatus (*write)(void* context, uint32_t slot, const void* frame);
-    OsStatus (*read)(void* context, uint32_t slot, void* frame);
-    OsStatus (*read_start)(void* context, uint32_t slot, void* frame);          /* optional: in the background */
-    OsStatus (*finish)(void* context, uint32_t slot);
-    OsStatus (*write_start)(void* context, uint32_t slot, const void* frame);
+    int      (*write)(void* context, uint32_t slot, const void* frame);
+    int      (*read)(void* context, uint32_t slot, void* frame);
+    int      (*read_start)(void* context, uint32_t slot, void* frame);          /* optional: in the background */
+    int      (*finish)(void* context, uint32_t slot);
+    int      (*write_start)(void* context, uint32_t slot, const void* frame);
     void* ram;                                                                 /* optional: a region for frames */
     void (*drop)(void* context, uint32_t slot);                                /* optional */
 } OsPageStore;
-OsStatus os_page_store_priority(const OsPageStore* store, uint32_t priority);
-OsStatus os_page_store_remove(const OsPageStore* store);   /* its frames go elsewhere; OS_STATUS_BUSY without room */
-OsStatus os_page_store_lost(const OsPageStore* store);     /* gone (a card pulled out): its programs end */
+int      os_page_store_priority(const OsPageStore* store, uint32_t priority);
+int      os_page_store_remove(const OsPageStore* store);   /* its frames go elsewhere; -WM_EBUSY without room */
+int      os_page_store_lost(const OsPageStore* store);     /* gone (a card pulled out): its programs end */
 /* A store in RAM, frames compressed (one at a time) */
 typedef struct OsCompressedStore { WmPart part; uint32_t priority; void* region; uint32_t bytes; } OsCompressedStore;
 uint32_t os_page_ram_bytes(const OsPageStore* store);       /* the RAM its frames take */
-void     os_page_read_done(uint32_t slot, OsStatus status);    /* a read_start ended */
-void     os_page_write_done(uint32_t slot, OsStatus status);   /* a write_start ended */
+void     os_page_read_done(uint32_t slot, int      status);    /* a read_start ended */
+void     os_page_write_done(uint32_t slot, int      status);   /* a write_start ended */
 
 typedef struct OsPageStats
 {
@@ -446,12 +434,12 @@ typedef struct OsPageStoreStats
     uint32_t stores;
     uint32_t loads;
 } OsPageStoreStats;
-OsStatus os_page_get_stats(OsPageStats* out_stats);
-OsStatus os_page_get_store_stats(const OsPageStore* store, OsPageStoreStats* out_stats);
+int      os_page_get_stats(OsPageStats* out_stats);
+int      os_page_get_store_stats(const OsPageStore* store, OsPageStoreStats* out_stats);
 
 /* A whole program out of RAM while it waits, and back when it runs. */
-OsStatus os_task_swap_out(OsTaskHandle task);
-OsStatus os_task_swap_in(OsTaskHandle task);
+int      os_task_swap_out(OsTaskHandle task);
+int      os_task_swap_in(OsTaskHandle task);
 uint8_t  os_task_is_swapped(OsTaskHandle task);
 /* Short of RAM, a task waits until RAM is given up; the host says when it gave some up. */
 void     os_memory_freed(void);
@@ -472,8 +460,8 @@ typedef struct OsCodeStore
     const uint8_t* base;   /* where the processor reads it */
     uint32_t size;
     uint32_t erase_size;
-    OsStatus (*erase)(void* context, uint32_t offset, uint32_t size);
-    OsStatus (*write)(void* context, uint32_t offset, const void* data, uint32_t size);
+    int      (*erase)(void* context, uint32_t offset, uint32_t size);
+    int      (*write)(void* context, uint32_t offset, const void* data, uint32_t size);
 } OsCodeStore;
 typedef struct OsCodeStoreStats
 {
@@ -483,25 +471,25 @@ typedef struct OsCodeStoreStats
     uint32_t images; /* images in it, of this firmware or an older one */
     uint32_t mapped; /* modules mapped from it since the store was added */
 } OsCodeStoreStats;
-OsStatus os_code_store_priority(const OsCodeStore* store, uint32_t priority);
-OsStatus os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out_stats);
+int      os_code_store_priority(const OsCodeStore* store, uint32_t priority);
+int      os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out_stats);
 ```
 
 ### Snapshots and deep sleep
 
 ```c
 /* A task between two slices, saved and read into a new task of the same module, also on another device. */
-OsStatus os_task_get_snapshot_size(OsTaskHandle task, uint32_t* out_size);
-OsStatus os_task_save_snapshot(OsTaskHandle task, uint8_t* buffer, uint32_t buffer_size, uint32_t* out_size);
-OsStatus os_task_load_snapshot(OsTaskHandle task, const uint8_t* buffer, uint32_t buffer_size);
+int      os_task_get_snapshot_size(OsTaskHandle task, uint32_t* out_size);
+int      os_task_save_snapshot(OsTaskHandle task, uint8_t* buffer, uint32_t buffer_size, uint32_t* out_size);
+int      os_task_load_snapshot(OsTaskHandle task, const uint8_t* buffer, uint32_t buffer_size);
 
 /* The whole system, before the board loses its RAM in deep sleep, and back at start. */
-typedef OsStatus (*OsSnapshotWrite)(void* context, const void* data, uint32_t size);
-typedef OsStatus (*OsSnapshotRead)(void* context, void* data, uint32_t size);
-typedef OsStatus (*OsModuleFind)(void* context, const char* task_name, const uint8_t** out_bytes,
+typedef int      (*OsSnapshotWrite)(void* context, const void* data, uint32_t size);
+typedef int      (*OsSnapshotRead)(void* context, void* data, uint32_t size);
+typedef int      (*OsModuleFind)(void* context, const char* task_name, const uint8_t** out_bytes,
                                  uint32_t* out_size);   /* the bytes a task was made from */
-OsStatus os_system_save(OsSnapshotWrite write, void* context);
-OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, void* find_context,
+int      os_system_save(OsSnapshotWrite write, void* context);
+int      os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, void* find_context,
                            uint32_t slept_ms);
 ```
 
@@ -525,12 +513,12 @@ typedef struct OsTaskMemoryUsage
     uint32_t kernel_bytes;           /* task control block */
     uint32_t total_bytes;
 } OsTaskMemoryUsage;
-OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage);
-OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes);   /* of its memory and tables; 0: none */
+int      os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage);
+int      os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes);   /* of its memory and tables; 0: none */
 uint64_t os_task_get_fuel_used(OsTaskHandle task);   /* WebAssembly instructions: the same on every device */
 
 /* Why the last call failed, or how a task ended. */
-OsStatus    os_get_last_error_status(void);
+int         os_get_last_error_status(void);
 const char* os_get_last_error_phase(void);    /* "parse_module", "call", "swap_in"... */
 const char* os_get_last_error_result(void);   /* the interpreter's error, "trap: ..." */
 const char* os_get_last_error_task_name(void);

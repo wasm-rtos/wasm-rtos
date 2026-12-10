@@ -22,6 +22,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The code each of the kernel's reasons fails with, from its line in os_reasons.def. */
+enum
+{
+#define WM_REASON(name, code, text) OS_CODE_OF_##name = WM_##code,
+#include "../include/wasm-rtos/os_reasons.def"
+#undef WM_REASON
+};
+/* Fails with a reason of os_reasons.def: wm_fail with its code, -code returned. */
+#define OS_FAIL(name) wm_fail(OS_CODE_OF_##name, OS_REASON_##name)
+
 /* A program processes share (program.c). */
 typedef struct OsProgram OsProgram;
 /*
@@ -31,7 +41,7 @@ typedef struct OsProgram OsProgram;
  */
 typedef struct OsCodeHooks
 {
-    OsStatus (*write_pending)(void);
+    int (*write_pending)(void);
     void (*shutdown)(void);
 } OsCodeHooks;
 
@@ -68,7 +78,7 @@ typedef struct OsProcessHooks
     void (*on_dead)(OsTaskHandle task);
     /* A process's state goes, with its reference to the program. */
     void (*release)(OsProcess* process);
-    WmResult (*module_take)(OsProgram* program, WmModule** out_module);
+    int (*module_take)(OsProgram* program, WmModule** out_module);
 } OsProcessHooks;
 
 /* Profiling's part in the rest of the kernel (os_profile_add), NULL before. */
@@ -145,8 +155,10 @@ typedef enum OsWaitReturnKind
 
 typedef struct OsLastError
 {
-    OsStatus status;
-    const char* result;
+    int status;
+    /* The failure (a negative code) and its reason (wm_last_reason when it was kept). */
+    int result;
+    uint32_t reason;
     const char* phase;
     char task_name[OS_TASK_NAME_MAX];
     uint8_t has_task_name;
@@ -226,7 +238,7 @@ typedef struct OsObjectKind
     /* Priorities on top of the base ones (mutexes: their owners inherit their waiters'). */
     void (*inherit)(void);
 } OsObjectKind;
-WmResult os_objects_attach(const WmPart* part);
+int os_objects_attach(const WmPart* part);
 extern const OsObjectKind os_queue_kind, os_mutex_kind, os_semaphore_kind, os_event_group_kind, os_timer_kind;
 
 #define OS_KIND(type) g_os.kinds[(type) - OS_OBJECT_QUEUE]
@@ -287,11 +299,11 @@ typedef struct OsFsHooks
     void (*shutdown)(void);
     /* WASI errno for a write to fd other than stdout and stderr. */
     uint16_t (*write_error)(uint32_t fd);
-    WmResult (*resolve_wasi)(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
+    int (*resolve_wasi)(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
                              WmFunc** out);
     void (*save_task)(uint32_t task_id, OsSystemStream* stream);
-    const char* (*restore_task)(uint32_t task_id, OsSystemStream* stream, uint8_t apply);
-    OsStatus (*program_from_path)(const char* path, OsProgram** out_program);
+    uint32_t (*restore_task)(uint32_t task_id, OsSystemStream* stream, uint8_t apply);
+    int (*program_from_path)(const char* path, OsProgram** out_program);
     void (*image_close)(OsFsImage* image);
 } OsFsHooks;
 
@@ -306,9 +318,9 @@ typedef struct OsPageHooks
     void (*poll)(void);
     int (*clean_one)(void);
     void (*block_in)(WmMemory* memory);
-    OsStatus (*swap_in)(OsTaskHandle task);
+    int (*swap_in)(OsTaskHandle task);
     int (*swap_out_one)(OsTaskHandle for_task);
-    OsStatus (*image_load)(const OsPageImage* image, WmRuntime* runtime, WmInstance* instance, WmResult* out_result);
+    int (*image_load)(const OsPageImage* image, WmRuntime* runtime, WmInstance* instance, int* out_result);
     void (*discard)(OsTaskHandle task);
     void (*shutdown)(void);
 } OsPageHooks;
@@ -387,7 +399,7 @@ struct OsTask
     uint32_t wait_return_offset;
     OsWaitReturnKind wait_return_kind;
     uint32_t last_wait_value;
-    OsStatus last_wait_status;
+    int last_wait_status;
     /* OS_TASK_WAIT_ANY: the objects waited for. */
     OsWaitTarget* wait_targets;
     uint32_t wait_target_count;
@@ -482,7 +494,7 @@ typedef struct OsSnapshotStream
     OsSnapshotWrite write;
     OsSnapshotRead read;
     void* context;
-    OsStatus status;
+    int status;
 } OsSnapshotStream;
 
 /* A snapshot in a caller's buffer; with no buffer it only counts. */
@@ -536,14 +548,14 @@ OsProgram* os_program_find(const uint8_t* bytes, uint32_t size);
  * A program for bytes the kernel copies: a loaded one with the same bytes,
  * or a new one with a copy. One reference for the caller.
  */
-OsStatus os_program_from_bytes(const uint8_t* bytes, uint32_t size, OsProgram** out_program);
+int os_program_from_bytes(const uint8_t* bytes, uint32_t size, OsProgram** out_program);
 /* The same for bytes the kernel already owns (malloc): kept for a new program, freed when one is found. */
-OsStatus os_program_adopt(uint8_t* owned_bytes, uint32_t size, OsProgram** out_program);
+int os_program_adopt(uint8_t* owned_bytes, uint32_t size, OsProgram** out_program);
 /* The same for a file: compared in pieces with the loaded programs of its size before it is read whole. */
-OsStatus os_program_from_path(const char* path, OsProgram** out_program);
+int os_program_from_path(const char* path, OsProgram** out_program);
 void os_program_release(OsProgram* program);
 /* The program's module for an instance: parsed when no process has one; freed after the last instance of it. */
-WmResult os_program_module_take(OsProgram* program, WmModule** out_module);
+int os_program_module_take(OsProgram* program, WmModule** out_module);
 
 /*
  * A copy of a buffer's bytes, with what writing it back takes; a kept one is
@@ -568,42 +580,41 @@ typedef struct OsFsTar
     uint32_t size;
 } OsFsTar;
 
-OsStatus os_loader_add(const OsLoader* loader);
+int os_loader_add(const OsLoader* loader);
 void os_processes_add(void);
-OsStatus os_profile_add(OsProfile* profile);
-OsStatus os_page_store_set(const OsPageStore* store);
-OsStatus os_page_store_add(const OsPageStore* store, uint32_t priority);
-OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
-OsStatus os_code_store_add(const OsCodeStore* store, uint32_t priority);
-OsStatus os_output_port_set(const OsOutputPort* port);
-OsStatus os_clock_port_set(const OsClockPort* port);
+int os_profile_add(OsProfile* profile);
+int os_page_store_set(const OsPageStore* store);
+int os_page_store_add(const OsPageStore* store, uint32_t priority);
+int os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
+int os_code_store_add(const OsCodeStore* store, uint32_t priority);
+int os_output_port_set(const OsOutputPort* port);
+int os_clock_port_set(const OsClockPort* port);
 void os_clock_port_clear(void);
-OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context);
-OsStatus os_fs_unmount(const char* path);
-OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size);
+int os_fs_mount(const char* path, const OsFsDriver* driver, void* context);
+int os_fs_unmount(const char* path);
+int os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size);
 extern const OsFsDriver os_fs_tar_driver;
 
 /* ---- os.c: the kernel's start and the imports programs link to ------------------------------------------- */
-extern const char os_exit_trap[];
 extern OsState g_os;
 /* The clock port listed (it stays while attached), or an empty one: never NULL (sched.c). */
 extern const OsClockPort* g_clock_port;
-WmResult os_resolve_import(void* context, const char* module, uint32_t module_length, const char* name,
+int os_resolve_import(void* context, const char* module, uint32_t module_length, const char* name,
                            uint32_t name_length, uint8_t kind, WmExtern* out);
-WmResult os_loader_host_import(void* context, const WmModule* importing, const char* module, uint32_t module_length,
+int os_loader_host_import(void* context, const WmModule* importing, const char* module, uint32_t module_length,
                                const char* name, uint32_t name_length, WmFunc** out);
 
 /* ---- load.c: a task's program ---------------------------------------------------------------------------- */
-OsStatus os_read_app_metadata(const uint8_t* bytes, uint32_t size, OsAppMetadata* out_metadata);
-OsStatus os_task_create_wasm(
+int os_read_app_metadata(const uint8_t* bytes, uint32_t size, OsAppMetadata* out_metadata);
+int os_task_create_wasm(
     OsTaskHandle task,
     uint8_t* wasm_bytes,
     uint32_t wasm_size,
     const char* entry_function_name,
     uint32_t stack_size
 );
-OsStatus os_capture_entry_return_value(OsTaskHandle task);
-OsStatus os_call_entry_function(OsTaskHandle task, WmResult* out_result);
+int os_capture_entry_return_value(OsTaskHandle task);
+int os_call_entry_function(OsTaskHandle task, int* out_result);
 /*
  * What the task made in the interpreter goes; keep_memory 1 leaves its memory in the task's store (swapped
  * out, or a swap-in that failed).
@@ -611,7 +622,7 @@ OsStatus os_call_entry_function(OsTaskHandle task, WmResult* out_result);
 void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory);
 
 /* ---- memory.c: a task's memory --------------------------------------------------------------------------- */
-OsStatus os_task_get_memory_address(
+int os_task_get_memory_address(
     OsTaskHandle task,
     const void* memory,
     uint32_t byte_count,
@@ -620,12 +631,12 @@ OsStatus os_task_get_memory_address(
 int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t bytes);
 
 /* ---- error.c: errors ------------------------------------------------------------------------------------- */
-WmResult os_part_result(OsStatus status);
+int os_part_result(int status);
 void os_task_record_error(OsTaskHandle task);
-OsStatus os_wasm_snapshot_result_to_status(WmResult result);
+int os_wasm_snapshot_result_to_status(int result);
 void os_clear_last_error(void);
-void os_set_last_error(OsTaskHandle task, const char* phase, WmResult result, OsStatus status);
-OsStatus os_wasm_result_to_status(WmResult result);
+void os_set_last_error(OsTaskHandle task, const char* phase, int result, int status);
+int os_wasm_result_to_status(int result);
 
 /* ---- abi.c: handles and the interfaces programs import ------------------------------------------------- */
 typedef struct OsAbiHandle
@@ -668,11 +679,11 @@ static inline uint8_t os_object_exists(OsObjectType kind, const void* object)
 void os_object_free(OsObject* object);
 void os_objects_free(OsObjectType kind, void (*free_object)(OsObject* object));
 uint8_t os_object_name_matches(const char* object_name, const char* name, uint32_t name_length);
-OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name);
+int os_object_set_name(OsObjectType type, uint32_t id, const char* name);
 
 /* ---- task.c: tasks --------------------------------------------------------------------------------------- */
 /* A task made from a module's bytes; takes process (a spawned task's, else NULL) on every path. */
-OsStatus os_task_initialize(
+int os_task_initialize(
     OsTaskHandle* out_task,
     uint8_t* wasm_bytes,
     uint32_t wasm_size,
@@ -700,29 +711,29 @@ void os_destroy_task(OsTaskHandle task);
 /* ---- sched.c: the clock, waits and the scheduler --------------------------------------------------------- */
 void os_preempt_for_higher_priority_ready_task(void);
 OsTaskHandle os_select_waiter(OsTaskWaitType wait_type, const void* object);
-OsStatus os_begin_task_wait(
+int os_begin_task_wait(
     OsTaskHandle task,
     OsTaskWaitType wait_type,
     uint32_t timeout_ms
 );
 void os_complete_task_wait(
     OsTaskHandle task,
-    OsStatus status,
+    int status,
     uint32_t value
 );
-void os_cancel_task_wait(OsTaskHandle task, OsStatus status);
+void os_cancel_task_wait(OsTaskHandle task, int status);
 void os_clear_task_wait(OsTaskHandle task);
 void os_clear_queue_wait(OsTaskHandle task);
-OsStatus os_prepare_wait_return(OsTaskHandle task, uint32_t* raw_return);
+int os_prepare_wait_return(OsTaskHandle task, uint32_t* raw_return);
 void os_clear_wait_return(OsTaskHandle task);
-OsStatus os_sync_clock_before_deadline(void);
+int os_sync_clock_before_deadline(void);
 void os_clock_rearm(void);
 void os_set_task_ready(OsTaskHandle task);
 void os_set_task_waiting(OsTaskHandle task, uint32_t wake_tick_ms);
 void os_set_task_suspended(OsTaskHandle task);
 uint8_t os_time_reached(uint32_t now, uint32_t target);
-OsStatus os_import_wait_begin(uint32_t* raw_return);
-WmResult os_import_wait_end(uint8_t abi);
+int os_import_wait_begin(uint32_t* raw_return);
+int os_import_wait_end(uint8_t abi);
 void os_wake_any_waiters(void);
 
 /* ---- queue.c: queues ------------------------------------------------------------------------------------- */

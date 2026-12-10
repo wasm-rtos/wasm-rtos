@@ -65,7 +65,7 @@ static OsFsProcess* g_processes;
  * Join base and path (path may be absolute) and normalize the result:
  * collapse repeated '/', drop "." and resolve ".." without leaving "/".
  */
-static OsStatus os_fs_normalize(
+static int os_fs_normalize(
     const char* base,
     const char* path,
     uint32_t path_length,
@@ -87,24 +87,24 @@ static OsStatus os_fs_normalize(
     {
         if (joined_length + 1U >= sizeof(joined))
         {
-            return OS_STATUS_BUFFER_TOO_SMALL;
+            return -WM_ETOOLONG;
         }
         joined[joined_length++] = *cursor;
     }
     if (joined_length + 1U >= sizeof(joined))
     {
-        return OS_STATUS_BUFFER_TOO_SMALL;
+        return -WM_ETOOLONG;
     }
     joined[joined_length++] = '/';
     for (index = 0U; index < path_length; ++index)
     {
         if (path[index] == '\0')
         {
-            return OS_STATUS_INVALID_ARGUMENT;
+            return -WM_EINVAL;
         }
         if (joined_length + 1U >= sizeof(joined))
         {
-            return OS_STATUS_BUFFER_TOO_SMALL;
+            return -WM_ETOOLONG;
         }
         joined[joined_length++] = path[index];
     }
@@ -148,20 +148,20 @@ static OsStatus os_fs_normalize(
         {
             if (out_length + 1U >= out_size)
             {
-                return OS_STATUS_BUFFER_TOO_SMALL;
+                return -WM_ETOOLONG;
             }
             out[out_length++] = '/';
         }
         if (out_length + length >= out_size)
         {
-            return OS_STATUS_BUFFER_TOO_SMALL;
+            return -WM_ETOOLONG;
         }
         memcpy(out + out_length, joined + start, length);
         out_length += length;
     }
 
     out[out_length] = '\0';
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /* Longest mount covering an absolute normalized path; *relative is inside it. */
@@ -272,20 +272,20 @@ static const OsFsHooks g_fs_hooks = {
     os_program_from_path, os_fs_image_close,
 };
 
-OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context)
+int os_fs_mount(const char* path, const OsFsDriver* driver, void* context)
 {
     char normalized[OS_FS_PATH_MAX];
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     uint32_t index = 0U;
 
     if (path == NULL || path[0] != '/' || driver == NULL || driver->stat == NULL ||
         driver->open == NULL || driver->read == NULL || driver->read_dir == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     status = os_fs_normalize("/", path, (uint32_t)strlen(path), normalized, sizeof(normalized));
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -294,12 +294,12 @@ OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context)
     {
         if (strcmp(g_mounts[index].path, normalized) == 0)
         {
-            return OS_STATUS_BUSY;
+            return -WM_EBUSY;
         }
     }
     if (g_mount_count >= OS_FS_MAX_MOUNTS)
     {
-        return OS_STATUS_LIMIT_REACHED;
+        return -WM_ELIMIT;
     }
 
     memcpy(g_mounts[g_mount_count].path, normalized, strlen(normalized) + 1U);
@@ -309,18 +309,18 @@ OsStatus os_fs_mount(const char* path, const OsFsDriver* driver, void* context)
     g_mounts[g_mount_count].image_count = 0U;
     ++g_mount_count;
     g_os.fs = &g_fs_hooks;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_fs_unmount(const char* path)
+int os_fs_unmount(const char* path)
 {
     char normalized[OS_FS_PATH_MAX];
     uint32_t index = 0U;
 
     if (path == NULL ||
-        os_fs_normalize("/", path, (uint32_t)strlen(path), normalized, sizeof(normalized)) != OS_STATUS_OK)
+        os_fs_normalize("/", path, (uint32_t)strlen(path), normalized, sizeof(normalized)) != 0)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     for (index = 0U; index < g_mount_count; ++index)
@@ -330,7 +330,7 @@ OsStatus os_fs_unmount(const char* path)
             OsFsProcess* process = NULL;
             if (g_mounts[index].image_count > 0U)
             {
-                return OS_STATUS_BUSY;
+                return -WM_EBUSY;
             }
             for (process = g_processes; process != NULL; process = process->next)
             {
@@ -341,7 +341,7 @@ OsStatus os_fs_unmount(const char* path)
                         process->files[file_index].context == g_mounts[index].context &&
                         process->files[file_index].driver == g_mounts[index].driver)
                     {
-                        return OS_STATUS_BUSY;
+                        return -WM_EBUSY;
                     }
                 }
             }
@@ -349,24 +349,24 @@ OsStatus os_fs_unmount(const char* path)
             memmove(&g_mounts[index], &g_mounts[index + 1U],
                     (g_mount_count - index - 1U) * sizeof(g_mounts[0]));
             --g_mount_count;
-            return OS_STATUS_OK;
+            return 0;
         }
     }
-    return OS_STATUS_FILE_NOT_FOUND;
+    return -WM_ENOTFOUND;
 }
 
-static OsStatus os_fs_stat_normalized(const char* path, OsFsStat* out_stat)
+static int os_fs_stat_normalized(const char* path, OsFsStat* out_stat)
 {
     const char* relative = NULL;
     OsFsMount* mount = os_fs_find_mount(path, &relative);
-    OsStatus status = OS_STATUS_FILE_NOT_FOUND;
+    int status = -WM_ENOTFOUND;
 
     if (mount != NULL)
     {
         status = mount->driver->stat(mount->context, relative, out_stat);
-        if (status == OS_STATUS_OK)
+        if (status == 0)
         {
-            return OS_STATUS_OK;
+            return 0;
         }
     }
 
@@ -374,22 +374,22 @@ static OsStatus os_fs_stat_normalized(const char* path, OsFsStat* out_stat)
     {
         out_stat->type = OS_FS_TYPE_DIRECTORY;
         out_stat->size = 0U;
-        return OS_STATUS_OK;
+        return 0;
     }
     return status;
 }
 
-OsStatus os_fs_stat(const char* path, OsFsStat* out_stat)
+int os_fs_stat(const char* path, OsFsStat* out_stat)
 {
     char normalized[OS_FS_PATH_MAX];
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (path == NULL || out_stat == NULL || path[0] != '/')
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     status = os_fs_normalize("/", path, (uint32_t)strlen(path), normalized, sizeof(normalized));
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -400,7 +400,7 @@ OsStatus os_fs_stat(const char* path, OsFsStat* out_stat)
  * Driver entries come first, then mount points directly below the
  * directory that the driver does not already list.
  */
-static OsStatus os_fs_read_dir_normalized(const char* path, uint32_t index, OsFsDirEntry* out_entry)
+static int os_fs_read_dir_normalized(const char* path, uint32_t index, OsFsDirEntry* out_entry)
 {
     const char* relative = NULL;
     OsFsMount* mount = os_fs_find_mount(path, &relative);
@@ -408,27 +408,27 @@ static OsStatus os_fs_read_dir_normalized(const char* path, uint32_t index, OsFs
     uint32_t mount_index = 0U;
     OsFsStat stat;
 
-    if (os_fs_stat_normalized(path, &stat) != OS_STATUS_OK)
+    if (os_fs_stat_normalized(path, &stat) != 0)
     {
-        return OS_STATUS_FILE_NOT_FOUND;
+        return -WM_ENOTFOUND;
     }
     if (stat.type != OS_FS_TYPE_DIRECTORY)
     {
-        return OS_STATUS_NOT_A_DIRECTORY;
+        return -WM_ENOTDIR;
     }
 
     if (mount != NULL)
     {
         OsFsStat driver_stat;
-        if (mount->driver->stat(mount->context, relative, &driver_stat) == OS_STATUS_OK &&
+        if (mount->driver->stat(mount->context, relative, &driver_stat) == 0 &&
             driver_stat.type == OS_FS_TYPE_DIRECTORY)
         {
-            OsStatus status = mount->driver->read_dir(mount->context, relative, index, out_entry);
-            if (status != OS_STATUS_END_OF_DIRECTORY)
+            int status = mount->driver->read_dir(mount->context, relative, index, out_entry);
+            if (status != -WM_ENOTFOUND)
             {
                 return status;
             }
-            while (mount->driver->read_dir(mount->context, relative, driver_count, out_entry) == OS_STATUS_OK)
+            while (mount->driver->read_dir(mount->context, relative, driver_count, out_entry) == 0)
             {
                 ++driver_count;
             }
@@ -442,7 +442,7 @@ static OsStatus os_fs_read_dir_normalized(const char* path, uint32_t index, OsFs
 
         if (name == NULL)
         {
-            return OS_STATUS_END_OF_DIRECTORY;
+            return -WM_ENOTFOUND;
         }
 
         if (mount != NULL)
@@ -451,7 +451,7 @@ static OsStatus os_fs_read_dir_normalized(const char* path, uint32_t index, OsFs
             OsFsDirEntry entry;
             for (driver_index = 0U; driver_index < driver_count; ++driver_index)
             {
-                if (mount->driver->read_dir(mount->context, relative, driver_index, &entry) == OS_STATUS_OK &&
+                if (mount->driver->read_dir(mount->context, relative, driver_index, &entry) == 0 &&
                     strcmp(entry.name, name) == 0)
                 {
                     listed = 1U;
@@ -474,30 +474,30 @@ static OsStatus os_fs_read_dir_normalized(const char* path, uint32_t index, OsFs
             memcpy(out_entry->name, name, length);
             out_entry->name[length] = '\0';
             out_entry->type = OS_FS_TYPE_DIRECTORY;
-            return OS_STATUS_OK;
+            return 0;
         }
         ++driver_count;
     }
 }
 
-OsStatus os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry)
+int os_fs_read_dir(const char* path, uint32_t index, OsFsDirEntry* out_entry)
 {
     char normalized[OS_FS_PATH_MAX];
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (path == NULL || out_entry == NULL || path[0] != '/')
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     status = os_fs_normalize("/", path, (uint32_t)strlen(path), normalized, sizeof(normalized));
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     return os_fs_read_dir_normalized(normalized, index, out_entry);
 }
 
-OsStatus os_fs_image_open(const char* path, OsFsImage* out_image)
+int os_fs_image_open(const char* path, OsFsImage* out_image)
 {
     char normalized[OS_FS_PATH_MAX];
     const char* relative = NULL;
@@ -508,40 +508,40 @@ OsStatus os_fs_image_open(const char* path, OsFsImage* out_image)
     uint64_t mapped_size = 0U;
     uint8_t* copy = NULL;
     uint32_t done = 0U;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (path == NULL || out_image == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     memset(out_image, 0, sizeof(*out_image));
 
     status = os_fs_normalize("/", path, (uint32_t)strlen(path), normalized, sizeof(normalized));
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     status = os_fs_stat_normalized(normalized, &stat);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     if (stat.type == OS_FS_TYPE_DIRECTORY)
     {
-        return OS_STATUS_IS_A_DIRECTORY;
+        return -WM_EISDIR;
     }
     if (stat.size == 0U || stat.size > UINT32_MAX)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     mount = os_fs_find_mount(normalized, &relative);
     if (mount == NULL)
     {
-        return OS_STATUS_FILE_NOT_FOUND;
+        return -WM_ENOTFOUND;
     }
     status = mount->driver->open(mount->context, relative, &handle);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -559,22 +559,22 @@ OsStatus os_fs_image_open(const char* path, OsFsImage* out_image)
         out_image->context = mount->context;
         out_image->handle = handle;
         ++mount->image_count;
-        return OS_STATUS_OK;
+        return 0;
     }
 
     copy = (uint8_t*)malloc((size_t)stat.size);
     if (copy == NULL)
     {
-        status = OS_STATUS_OUT_OF_MEMORY;
+        status = -WM_ENOMEM;
     }
-    while (status == OS_STATUS_OK && done < (uint32_t)stat.size)
+    while (status == 0 && done < (uint32_t)stat.size)
     {
         uint32_t read = 0U;
         status = mount->driver->read(mount->context, handle, done, copy + done,
                                      (uint32_t)stat.size - done, &read);
-        if (status == OS_STATUS_OK && read == 0U)
+        if (status == 0 && read == 0U)
         {
-            status = OS_STATUS_FILE_NOT_FOUND;
+            status = -WM_ENOTFOUND;
         }
         done += read;
     }
@@ -582,7 +582,7 @@ OsStatus os_fs_image_open(const char* path, OsFsImage* out_image)
     {
         mount->driver->close(mount->context, handle);
     }
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         free(copy);
         return status;
@@ -591,7 +591,7 @@ OsStatus os_fs_image_open(const char* path, OsFsImage* out_image)
     out_image->bytes = copy;
     out_image->size = (uint32_t)stat.size;
     out_image->copy = copy;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 void os_fs_image_close(OsFsImage* image)
@@ -642,10 +642,10 @@ uint8_t os_fs_file_matches(const char* path, const uint8_t* bytes, uint32_t size
     uint8_t same = 1U;
 
     if (path == NULL || bytes == NULL ||
-        os_fs_normalize("/", path, (uint32_t)strlen(path), normalized, sizeof(normalized)) != OS_STATUS_OK ||
-        os_fs_stat_normalized(normalized, &stat) != OS_STATUS_OK || stat.type == OS_FS_TYPE_DIRECTORY ||
+        os_fs_normalize("/", path, (uint32_t)strlen(path), normalized, sizeof(normalized)) != 0 ||
+        os_fs_stat_normalized(normalized, &stat) != 0 || stat.type == OS_FS_TYPE_DIRECTORY ||
         stat.size != size || (mount = os_fs_find_mount(normalized, &relative)) == NULL ||
-        mount->driver->open(mount->context, relative, &handle) != OS_STATUS_OK)
+        mount->driver->open(mount->context, relative, &handle) != 0)
     {
         return 0U;
     }
@@ -661,7 +661,7 @@ uint8_t os_fs_file_matches(const char* path, const uint8_t* bytes, uint32_t size
     {
         uint32_t want = size - done < (uint32_t)sizeof(piece) ? size - done : (uint32_t)sizeof(piece);
         uint32_t read = 0U;
-        same = mount->driver->read(mount->context, handle, done, piece, want, &read) == OS_STATUS_OK &&
+        same = mount->driver->read(mount->context, handle, done, piece, want, &read) == 0 &&
                read != 0U && memcmp(piece, bytes + done, read) == 0;
         done += read;
     }
@@ -775,31 +775,31 @@ void os_fs_save_task(uint32_t task_id, OsSystemStream* stream)
 }
 
 /* Open a saved file again in place; why it cannot be, or NULL. */
-static const char* os_fs_reopen(OsFsOpenFile* file, char* path, uint8_t is_directory, uint64_t position,
+static uint32_t os_fs_reopen(OsFsOpenFile* file, char* path, uint8_t is_directory, uint64_t position,
                                 uint64_t size)
 {
     OsFsStat stat;
     OsFsMount* mount = NULL;
     const char* relative = NULL;
 
-    if (os_fs_stat_normalized(path, &stat) != OS_STATUS_OK ||
+    if (os_fs_stat_normalized(path, &stat) != 0 ||
         stat.type != (is_directory ? OS_FS_TYPE_DIRECTORY : OS_FS_TYPE_FILE))
     {
         free(path);
-        return "a file it had open is gone";
+        return OS_REASON_FILE_GONE;
     }
     if (!is_directory)
     {
         if (stat.size != size)
         {
             free(path);
-            return "a file it had open changed";
+            return OS_REASON_FILE_CHANGED;
         }
         mount = os_fs_find_mount(path, &relative);
-        if (mount == NULL || mount->driver->open(mount->context, relative, &file->handle) != OS_STATUS_OK)
+        if (mount == NULL || mount->driver->open(mount->context, relative, &file->handle) != 0)
         {
             free(path);
-            return "a file it had open cannot be opened";
+            return OS_REASON_FILE_CANNOT_OPEN;
         }
         file->driver = mount->driver;
         file->context = mount->context;
@@ -809,20 +809,20 @@ static const char* os_fs_reopen(OsFsOpenFile* file, char* path, uint8_t is_direc
     file->is_directory = is_directory;
     file->position = position;
     file->used = 1U;
-    return NULL;
+    return 0;
 }
 
-const char* os_fs_restore_task(uint32_t task_id, OsSystemStream* stream, uint8_t apply)
+uint32_t os_fs_restore_task(uint32_t task_id, OsSystemStream* stream, uint8_t apply)
 {
     uint32_t count = os_system_get32(stream);
     OsFsProcess* process = NULL;
-    const char* reason = NULL;
+    uint32_t reason = 0U;
     uint32_t read = 0U;
 
     if (count > OS_FS_MAX_FILES)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
-        return NULL;
+        os_system_fail(stream, -WM_EINVAL);
+        return 0;
     }
     for (read = 0U; read < count && os_system_ok(stream); ++read)
     {
@@ -836,10 +836,10 @@ const char* os_fs_restore_task(uint32_t task_id, OsSystemStream* stream, uint8_t
             path[0] != '/')
         {
             free(path);
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
-            return NULL;
+            os_system_fail(stream, -WM_EINVAL);
+            return 0;
         }
-        if (!apply || reason != NULL)
+        if (!apply || reason != 0)
         {
             free(path);
             continue;
@@ -848,14 +848,14 @@ const char* os_fs_restore_task(uint32_t task_id, OsSystemStream* stream, uint8_t
         if (process == NULL)
         {
             free(path);
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
-            return NULL;
+            os_system_fail(stream, -WM_ENOMEM);
+            return 0;
         }
         if (process->files[index].used)
         {
             free(path);
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
-            return NULL;
+            os_system_fail(stream, -WM_EINVAL);
+            return 0;
         }
         reason = os_fs_reopen(&process->files[index], path, (uint8_t)is_directory, position, size);
     }
@@ -897,19 +897,19 @@ static const char* os_fs_directory_for_fd(uint32_t fd)
     return file != NULL && file->is_directory ? file->path : NULL;
 }
 
-static os_wasi_errno_t os_fs_errno(OsStatus status)
+static os_wasi_errno_t os_fs_errno(int status)
 {
     switch (status)
     {
-        case OS_STATUS_OK: return OS_WASI_ERRNO_SUCCESS;
-        case OS_STATUS_FILE_NOT_FOUND: return OS_WASI_ERRNO_NOENT;
-        case OS_STATUS_NOT_A_DIRECTORY: return OS_WASI_ERRNO_NOTDIR;
-        case OS_STATUS_IS_A_DIRECTORY: return OS_WASI_ERRNO_ISDIR;
-        case OS_STATUS_READ_ONLY: return OS_WASI_ERRNO_ROFS;
-        case OS_STATUS_BUFFER_TOO_SMALL: return OS_WASI_ERRNO_NAMETOOLONG;
-        case OS_STATUS_OUT_OF_MEMORY: return OS_WASI_ERRNO_NOMEM;
-        case OS_STATUS_LIMIT_REACHED: return OS_WASI_ERRNO_MFILE;
-        case OS_STATUS_INVALID_ARGUMENT: return OS_WASI_ERRNO_INVAL;
+        case 0: return OS_WASI_ERRNO_SUCCESS;
+        case -WM_ENOTFOUND: return OS_WASI_ERRNO_NOENT;
+        case -WM_ENOTDIR: return OS_WASI_ERRNO_NOTDIR;
+        case -WM_EISDIR: return OS_WASI_ERRNO_ISDIR;
+        case -WM_EROFS: return OS_WASI_ERRNO_ROFS;
+        case -WM_ETOOLONG: return OS_WASI_ERRNO_NAMETOOLONG;
+        case -WM_ENOMEM: return OS_WASI_ERRNO_NOMEM;
+        case -WM_ELIMIT: return OS_WASI_ERRNO_MFILE;
+        case -WM_EINVAL: return OS_WASI_ERRNO_INVAL;
         default: return OS_WASI_ERRNO_IO;
     }
 }
@@ -945,12 +945,12 @@ typedef struct OsFsIovec
     uint32_t buf_len;
 } OsFsIovec;
 
-static OsStatus os_fs_read_into(OsFsOpenFile* file, uint64_t offset, void* buffer, uint32_t length, uint32_t* out_read)
+static int os_fs_read_into(OsFsOpenFile* file, uint64_t offset, void* buffer, uint32_t length, uint32_t* out_read)
 {
     *out_read = 0U;
     if (offset >= file->size || length == 0U)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
     if ((uint64_t)length > file->size - offset)
     {
@@ -1035,7 +1035,7 @@ static OS_HOST_FUNCTION(os_fs_wasi_path_open)
     const char* relative = NULL;
     OsFsMount* mount = NULL;
     OsFsStat stat;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     os_wasi_errno_t error = 0;
     uint32_t index = 0U;
     (void)runtime;
@@ -1062,11 +1062,11 @@ static OS_HOST_FUNCTION(os_fs_wasi_path_open)
     }
 
     status = os_fs_normalize(directory, path, path_len, normalized, sizeof(normalized));
-    if (status == OS_STATUS_OK)
+    if (status == 0)
     {
         status = os_fs_stat_normalized(normalized, &stat);
     }
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         OS_HOST_RETURN(os_fs_errno(status));
     }
@@ -1112,8 +1112,8 @@ static OS_HOST_FUNCTION(os_fs_wasi_path_open)
         mount = os_fs_find_mount(normalized, &relative);
         status = mount != NULL
             ? mount->driver->open(mount->context, relative, &file->handle)
-            : OS_STATUS_FILE_NOT_FOUND;
-        if (status != OS_STATUS_OK)
+            : -WM_ENOTFOUND;
+        if (status != 0)
         {
             free(file->path);
             file->path = NULL;
@@ -1134,18 +1134,18 @@ static OS_HOST_FUNCTION(os_fs_wasi_path_open)
  * Read into the program's buffer of one iovec: the driver fills it in
  * place, or a copy when the buffer is split across pages.
  */
-static OsStatus os_fs_read_iov(OsFsOpenFile* file, uint64_t offset, uint32_t address, uint32_t length, uint32_t* out_read)
+static int os_fs_read_iov(OsFsOpenFile* file, uint64_t offset, uint32_t address, uint32_t length, uint32_t* out_read)
 {
     OsGuestBuffer buffer;
-    OsStatus status = os_guest_buffer_open(&buffer, address, length, OS_GUEST_OUT);
+    int status = os_guest_buffer_open(&buffer, address, length, OS_GUEST_OUT);
 
     *out_read = 0U;
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     status = os_fs_read_into(file, offset, buffer.data, length, out_read);
-    if (status == OS_STATUS_OK)
+    if (status == 0)
     {
         status = os_guest_buffer_close(&buffer);
     }
@@ -1157,9 +1157,9 @@ static OsStatus os_fs_read_iov(OsFsOpenFile* file, uint64_t offset, uint32_t add
 }
 
 /* The errno for a read into the program's memory. */
-static os_wasi_errno_t os_fs_read_errno(OsStatus status)
+static os_wasi_errno_t os_fs_read_errno(int status)
 {
-    return status == OS_STATUS_OUT_OF_BOUNDS ? OS_WASI_ERRNO_FAULT : os_fs_errno(status);
+    return status == -WM_EFAULT ? OS_WASI_ERRNO_FAULT : os_fs_errno(status);
 }
 
 static OS_HOST_FUNCTION(os_fs_wasi_fd_read)
@@ -1198,14 +1198,14 @@ static OS_HOST_FUNCTION(os_fs_wasi_fd_read)
         uint32_t address = OS_HOST_LOAD32(iovs + index * sizeof(OsFsIovec));
         uint32_t length = OS_HOST_LOAD32(iovs + index * sizeof(OsFsIovec) + 4U);
         uint32_t got = 0U;
-        OsStatus status = OS_STATUS_OK;
+        int status = 0;
 
         if (length == 0U)
         {
             continue;
         }
         status = os_fs_read_iov(file, file->position, address, length, &got);
-        if (status != OS_STATUS_OK)
+        if (status != 0)
         {
             OS_HOST_RETURN(os_fs_read_errno(status));
         }
@@ -1252,14 +1252,14 @@ static OS_HOST_FUNCTION(os_fs_wasi_fd_pread)
         uint32_t address = OS_HOST_LOAD32(iovs + index * sizeof(OsFsIovec));
         uint32_t length = OS_HOST_LOAD32(iovs + index * sizeof(OsFsIovec) + 4U);
         uint32_t got = 0U;
-        OsStatus status = OS_STATUS_OK;
+        int status = 0;
 
         if (length == 0U)
         {
             continue;
         }
         status = os_fs_read_iov(file, offset + total, address, length, &got);
-        if (status != OS_STATUS_OK)
+        if (status != 0)
         {
             OS_HOST_RETURN(os_fs_read_errno(status));
         }
@@ -1512,7 +1512,7 @@ static OS_HOST_FUNCTION(os_fs_wasi_path_filestat_get)
     char path[OS_FS_PATH_MAX];
     char normalized[OS_FS_PATH_MAX];
     OsFsStat stat;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     os_wasi_errno_t error = 0;
     (void)runtime;
     (void)os_host_user;
@@ -1530,11 +1530,11 @@ static OS_HOST_FUNCTION(os_fs_wasi_path_filestat_get)
     }
 
     status = os_fs_normalize(directory, path, path_len, normalized, sizeof(normalized));
-    if (status == OS_STATUS_OK)
+    if (status == 0)
     {
         status = os_fs_stat_normalized(normalized, &stat);
     }
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         OS_HOST_RETURN(os_fs_errno(status));
     }
@@ -1571,19 +1571,19 @@ static OS_HOST_FUNCTION(os_fs_wasi_fd_readdir)
         uint32_t name_length = 0U;
         uint32_t chunk = 0U;
         char child[OS_FS_PATH_MAX];
-        OsStatus status = os_fs_read_dir_normalized(directory, (uint32_t)index, &entry);
+        int status = os_fs_read_dir_normalized(directory, (uint32_t)index, &entry);
 
-        if (status == OS_STATUS_END_OF_DIRECTORY)
+        if (status == -WM_ENOTFOUND)
         {
             break;
         }
-        if (status != OS_STATUS_OK)
+        if (status != 0)
         {
             OS_HOST_RETURN(os_fs_errno(status));
         }
 
         name_length = (uint32_t)strlen(entry.name);
-        if (os_fs_normalize(directory, entry.name, name_length, child, sizeof(child)) != OS_STATUS_OK)
+        if (os_fs_normalize(directory, entry.name, name_length, child, sizeof(child)) != 0)
         {
             child[0] = '\0';
         }
@@ -1692,7 +1692,7 @@ static const OsFsWasiImport g_wasi_unstable[] =
     { "path_filestat_get", "i(ii*i*)", os_fs_wasi_not_supported }
 };
 
-static WmResult os_fs_find(const OsFsWasiImport* table, uint32_t count, const char* name, uint32_t name_length,
+static int os_fs_find(const OsFsWasiImport* table, uint32_t count, const char* name, uint32_t name_length,
                            WmFunc** out)
 {
     uint32_t index = 0U;
@@ -1704,24 +1704,24 @@ static WmResult os_fs_find(const OsFsWasiImport* table, uint32_t count, const ch
             return wm_host_function_shared(table[index].signature, table[index].function, out);
         }
     }
-    return NULL;
+    return 0;
 }
 
 /* The WASI file call an import names, answered by the virtual file system, or *out NULL. */
-WmResult os_fs_resolve_wasi(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
+int os_fs_resolve_wasi(const char* module, uint32_t module_length, const char* name, uint32_t name_length,
                             WmFunc** out)
 {
     int preview1 = os_name_is(module, module_length, "wasi_snapshot_preview1");
-    WmResult result = NULL;
+    int result = 0;
 
     *out = NULL;
     if (!preview1 && !os_name_is(module, module_length, "wasi_unstable"))
     {
-        return NULL;
+        return 0;
     }
     result = os_fs_find(g_wasi_common, (uint32_t)(sizeof(g_wasi_common) / sizeof(g_wasi_common[0])), name,
                         name_length, out);
-    if (result != NULL || *out != NULL)
+    if (result != 0 || *out != 0)
     {
         return result;
     }
@@ -1736,13 +1736,13 @@ WmResult os_fs_resolve_wasi(const char* module, uint32_t module_length, const ch
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static WmResult os_mount_attach(const WmPart* part)
+static int os_mount_attach(const WmPart* part)
 {
     const OsMount* mount = (const OsMount*)part;
     return os_part_result(os_fs_mount(mount->path, mount->driver, mount->context));
 }
 
-static WmResult os_mount_detach(const WmPart* part)
+static int os_mount_detach(const WmPart* part)
 {
     return os_part_result(os_fs_unmount(((const OsMount*)part)->path));
 }

@@ -4,6 +4,8 @@
  */
 #include "os_kernel.h"
 
+#include <stdio.h>
+
 const char* os_get_last_error_phase(void)
 {
     return g_os.last_error.phase != NULL ? g_os.last_error.phase : "none";
@@ -11,7 +13,12 @@ const char* os_get_last_error_phase(void)
 
 const char* os_get_last_error_result(void)
 {
-    return g_os.last_error.result;
+    if (g_os.last_error.result == 0)
+    {
+        return NULL;
+    }
+    /* A detail made for this failure (which imports are missing), or its reason's text. */
+    return g_os.last_error.detail[0] != '\0' ? g_os.last_error.detail : wm_reason_text(g_os.last_error.reason);
 }
 
 static void os_text_append(char* text, size_t* used, const char* part)
@@ -24,19 +31,40 @@ static void os_text_append(char* text, size_t* used, const char* part)
 }
 
 /*
+ * A failure in words: its reason's text when a table of texts is listed,
+ * or its code and reason as numbers ("failed" for none) in number.
+ */
+static const char* os_failure_text(int result, uint32_t reason, char number[32])
+{
+    const char* text = wm_reason_text(reason);
+    if (result >= 0)
+    {
+        return "failed";
+    }
+    if (*text != '\0')
+    {
+        return text;
+    }
+    (void)snprintf(number, 32, "error %d, reason 0x%04x", result, (unsigned)reason);
+    return number;
+}
+
+/*
  * Keep why a task failed: the phase and result of the last error and, when
  * the interpreter keeps them, the functions it was in, innermost first.
  */
 void os_task_record_error(OsTaskHandle task)
 {
     char text[OS_TASK_ERROR_MAX];
+    char number[32];
     size_t used = 0U;
     char* copy = NULL;
 
     text[0] = '\0';
     os_text_append(text, &used, g_os.last_error.phase);
     os_text_append(text, &used, ": ");
-    os_text_append(text, &used, g_os.last_error.result != NULL ? g_os.last_error.result : "failed");
+    os_text_append(text, &used, g_os.last_error.detail[0] != '\0' ? g_os.last_error.detail
+                                                           : os_failure_text(g_os.last_error.result, g_os.last_error.reason, number));
     if (task->wasm_runtime != NULL)
     {
         /* The functions the trap was in, innermost first, when the interpreter keeps them. */
@@ -89,59 +117,55 @@ const char* os_get_last_error_task_name(void)
     return g_os.last_error.has_task_name ? g_os.last_error.task_name : NULL;
 }
 
-OsStatus os_get_last_error_status(void)
+int os_get_last_error_status(void)
 {
     return g_os.last_error.status;
 }
 
-/* Out of heap (the engine's "exhaustion:") while a task is built: room can be made for it (decision 19). */
-OsStatus os_wasm_result_to_status(WmResult result)
+/*
+ * The engine's failure as the kernel gives it: out of heap stays (room can be
+ * made for it, decision 19), anything else about the program is a bad
+ * program, as programs have always been told (WR_EBADPROGRAM).
+ */
+int os_wasm_result_to_status(int result)
 {
-    if (result == NULL)
+    if (result == 0)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
-    return strncmp(result, "exhaustion", 10U) == 0 ? OS_STATUS_OUT_OF_MEMORY : OS_STATUS_WASM_ERROR;
+    return result == -WM_ENOMEM ? -WM_ENOMEM : -WM_EBADPROGRAM;
 }
 
-OsStatus os_wasm_snapshot_result_to_status(WmResult result)
+/* A snapshot's failure: not possible here, not this program's, out of heap, or a bad snapshot. */
+int os_wasm_snapshot_result_to_status(int result)
 {
-    if (result == NULL)
+    switch (result)
     {
-        return OS_STATUS_OK;
+        case 0: return 0;
+        case -WM_EUNSUPPORTED: return -WM_EUNSUPPORTED;
+        case -WM_EMISMATCH: return -WM_EINVAL;
+        case -WM_ENOMEM: return -WM_ENOMEM;
+        default: return -WM_EBADPROGRAM;
     }
-
-    if (strncmp(result, "unsupported:", 12U) == 0)
-    {
-        return OS_STATUS_UNSUPPORTED;
-    }
-
-    if (result == wm_snapshot_invalid)
-    {
-        return OS_STATUS_INVALID_ARGUMENT;
-    }
-
-    if (strncmp(result, "exhaustion:", 11U) == 0)
-    {
-        return OS_STATUS_OUT_OF_MEMORY;
-    }
-
-    return OS_STATUS_WASM_ERROR;
 }
 
 void os_clear_last_error(void)
 {
-    g_os.last_error.status = OS_STATUS_OK;
-    g_os.last_error.result = NULL;
+    g_os.last_error.status = 0;
+    g_os.last_error.result = 0;
+    g_os.last_error.reason = 0U;
+    g_os.last_error.detail[0] = '\0';
     g_os.last_error.phase = NULL;
     g_os.last_error.task_name[0] = '\0';
     g_os.last_error.has_task_name = 0U;
 }
 
-void os_set_last_error(OsTaskHandle task, const char* phase, WmResult result, OsStatus status)
+void os_set_last_error(OsTaskHandle task, const char* phase, int result, int status)
 {
     g_os.last_error.status = status;
     g_os.last_error.result = result;
+    g_os.last_error.reason = result < 0 ? wm_last_reason() : 0U;
+    g_os.last_error.detail[0] = '\0';
     g_os.last_error.phase = phase != NULL ? phase : "none";
     g_os.last_error.task_name[0] = '\0';
     g_os.last_error.has_task_name = 0U;
@@ -154,17 +178,27 @@ void os_set_last_error(OsTaskHandle task, const char* phase, WmResult result, Os
     }
 }
 
-/* A setup call's status as a part's result (wm.h): NULL, or what a host prints with the part's name. */
-WmResult os_part_result(OsStatus status)
+/* A setup call's failure as a part's: its reason one of the kernel's (os_reasons.def). */
+int os_part_result(int status)
 {
     switch (status)
     {
-        case OS_STATUS_OK: return NULL;
-        case OS_STATUS_OUT_OF_MEMORY: return "exhaustion: out of memory";
-        case OS_STATUS_LIMIT_REACHED: return "exhaustion: more than this build has room for";
-        case OS_STATUS_BUSY: return "invalid: taken already";
-        case OS_STATUS_UNSUPPORTED: return "unsupported: not in this build, or needs a part before it";
-        default: return "invalid: a part the kernel cannot take";
+        case 0: return 0;
+        case -WM_ENOMEM: return wm_fail(WM_ENOMEM, WM_REASON_OUT_OF_MEMORY);
+        case -WM_ELIMIT: return OS_FAIL(BUILD_LIMIT);
+        case -WM_EBUSY: return OS_FAIL(TAKEN);
+        case -WM_EUNSUPPORTED: return OS_FAIL(NOT_IN_BUILD);
+        default: return OS_FAIL(PART_REFUSED);
     }
 }
+
+/* The texts of the kernel's reasons, a part: a build that does not list os_error_texts carries none. */
+static const char* const os_reason_texts[OS_REASON_END - OS_REASON_BASE - 1] = {
+#define WM_REASON(name, code, text) text,
+#include "../include/wasm-rtos/os_reasons.def"
+#undef WM_REASON
+};
+
+const WmReasonTexts os_error_texts = {&wm_reason_texts, OS_REASON_BASE + 1, OS_REASON_END - OS_REASON_BASE - 1,
+                                      os_reason_texts};
 

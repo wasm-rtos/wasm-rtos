@@ -5,11 +5,11 @@ static OsTaskHandle os_task_allocate(void);
 static void os_task_list_insert(OsTaskHandle task);
 static void os_task_list_remove(OsTaskHandle task);
 static void os_copy_task_name(OsTaskHandle task, const char* task_name);
-static OsStatus os_task_copy_entry_args(OsTaskHandle task, OsValue* entry_args, uint32_t entry_arg_count);
+static int os_task_copy_entry_args(OsTaskHandle task, OsValue* entry_args, uint32_t entry_arg_count);
 static void os_task_free_entry_args(OsTaskHandle task);
 static void os_request_task_delete(OsTaskHandle task);
 
-OsStatus os_task_create(
+int os_task_create(
     OsTaskHandle* out_task,
     uint8_t* wasm_bytes,
     uint32_t wasm_size,
@@ -33,7 +33,7 @@ OsStatus os_task_create(
     );
 }
 
-OsStatus os_task_create_with_args(
+int os_task_create_with_args(
     OsTaskHandle* out_task,
     uint8_t* wasm_bytes,
     uint32_t wasm_size,
@@ -88,7 +88,7 @@ static void os_task_drop_process(OsProcess* process)
 }
 
 /* Takes process (a spawned task's, else NULL) on every path. */
-OsStatus os_task_initialize(
+int os_task_initialize(
     OsTaskHandle* out_task,
     uint8_t* wasm_bytes,
     uint32_t wasm_size,
@@ -102,19 +102,19 @@ OsStatus os_task_initialize(
 )
 {
     OsTaskHandle task = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (out_task == NULL || wasm_bytes == NULL || wasm_size == 0U ||
         (entry_arg_count > 0U && entry_args == NULL))
     {
         os_task_drop_process(process);
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!g_os.initialized)
     {
         status = os_init(NULL, 0U);
-        if (status != OS_STATUS_OK)
+        if (status != 0)
         {
             os_task_drop_process(process);
             return status;
@@ -129,7 +129,7 @@ OsStatus os_task_initialize(
     if (task == NULL)
     {
         os_task_drop_process(process);
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     task->process = process;
 
@@ -139,7 +139,7 @@ OsStatus os_task_initialize(
     task->state = OS_TASK_READY;
     task->exit_reason = OS_TASK_EXIT_NONE;
     task->exit_code = 0U;
-    task->last_wait_status = OS_STATUS_OK;
+    task->last_wait_status = 0;
     task->wasm_bytes = wasm_bytes;
     task->wasm_size = wasm_size;
     task->entry_function_name = entry_function_name;
@@ -149,18 +149,18 @@ OsStatus os_task_initialize(
     {
         OsAppMetadata metadata;
         status = os_read_app_metadata(wasm_bytes, wasm_size, &metadata);
-        if (status != OS_STATUS_OK)
+        if (status != 0)
         {
-            os_set_last_error(task, "app_metadata", "malformed wasm-rtos.app section", OS_STATUS_WASM_ERROR);
+            os_set_last_error(task, "app_metadata", OS_FAIL(APP_SECTION), -WM_EBADPROGRAM);
             os_task_free(task);
-            return OS_STATUS_WASM_ERROR;
+            return -WM_EBADPROGRAM;
         }
         /* The ABI's major version is in the high 16 bits; 0 means not stated. */
         if (metadata.abi_version != 0U && (metadata.abi_version >> 16U) != OS_ABI_VERSION_MAJOR)
         {
-            os_set_last_error(task, "app_metadata", "program needs another ABI version", OS_STATUS_UNSUPPORTED);
+            os_set_last_error(task, "app_metadata", OS_FAIL(ABI_VERSION), -WM_EUNSUPPORTED);
             os_task_free(task);
-            return OS_STATUS_UNSUPPORTED;
+            return -WM_EUNSUPPORTED;
         }
         if (metadata.name_length > 0U)
         {
@@ -176,7 +176,7 @@ OsStatus os_task_initialize(
     }
 
     status = os_task_copy_entry_args(task, entry_args, entry_arg_count);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         os_task_free(task);
         return status;
@@ -190,7 +190,7 @@ OsStatus os_task_initialize(
         task->stack_size
     );
 
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         os_task_free(task);
         return status;
@@ -202,40 +202,40 @@ OsStatus os_task_initialize(
     os_clear_last_error();
 
     *out_task = task;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_delete(OsTaskHandle task)
+int os_task_delete(OsTaskHandle task)
 {
     if (task == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (g_os.current_task == task && task->state == OS_TASK_RUNNING)
     {
         os_request_task_delete(task);
         os_recalculate_task_counters();
-        return OS_STATUS_OK;
+        return 0;
     }
 
     os_destroy_task(task);
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_delay_ms(uint32_t delay_ms)
+int os_task_delay_ms(uint32_t delay_ms)
 {
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (g_os.current_task == NULL)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (delay_ms == 0U)
@@ -245,11 +245,11 @@ OsStatus os_task_delay_ms(uint32_t delay_ms)
 
     if (delay_ms > (uint32_t)INT32_MAX)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -258,16 +258,16 @@ OsStatus os_task_delay_ms(uint32_t delay_ms)
     os_request_task_stop(g_os.current_task);
     os_recalculate_task_counters();
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_delay_until(
+int os_task_delay_until(
     uint32_t* previous_wake_time_ms,
     uint32_t period_ms
 )
 {
     OsTaskHandle task = g_os.current_task;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     uint32_t elapsed_since_phase_ms = 0U;
     uint32_t wake_tick_ms = 0U;
     uint64_t previous_wake_time_extended_ms = 0U;
@@ -275,17 +275,17 @@ OsStatus os_task_delay_until(
 
     if (task == NULL || task->state != OS_TASK_RUNNING)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (previous_wake_time_ms == NULL || period_ms == 0U ||
         period_ms > (uint32_t)INT32_MAX)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -293,7 +293,7 @@ OsStatus os_task_delay_until(
     elapsed_since_phase_ms = g_os.tick_ms - *previous_wake_time_ms;
     if (g_os.tick_ms_extended < (uint64_t)elapsed_since_phase_ms)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     previous_wake_time_extended_ms =
@@ -302,42 +302,42 @@ OsStatus os_task_delay_until(
         previous_wake_time_extended_ms + (uint64_t)period_ms;
     wake_tick_ms = (uint32_t)wake_time_extended_ms;
     *previous_wake_time_ms = wake_tick_ms;
-    task->last_wait_status = OS_STATUS_OK;
+    task->last_wait_status = 0;
     task->last_wait_value = 0U;
 
     if (wake_time_extended_ms <= g_os.tick_ms_extended)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
 
     os_set_task_waiting(task, wake_tick_ms);
     os_request_task_stop(task);
     os_recalculate_task_counters();
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_abort_wait(OsTaskHandle task)
+int os_task_abort_wait(OsTaskHandle task)
 {
     if (task == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (os_task_is_dead(task))
     {
-        return OS_STATUS_TASK_DEAD;
+        return -WM_EDEAD;
     }
 
     if (task->state != OS_TASK_WAITING ||
         task->wait_type == OS_TASK_WAIT_NONE)
     {
-        return OS_STATUS_NOT_WAITING;
+        return -WM_EINVAL;
     }
 
     /* Bytes on the wire cannot be called back: the transfer ends and the program gets its result. */
@@ -345,20 +345,20 @@ OsStatus os_task_abort_wait(OsTaskHandle task)
     {
         os_transfer_finish_task(task->id);
         os_recalculate_task_counters();
-        return OS_STATUS_OK;
+        return 0;
     }
-    os_cancel_task_wait(task, OS_STATUS_ABORTED);
+    os_cancel_task_wait(task, -WM_EABORTED);
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
     os_clock_rearm();
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_yield(void)
+int os_task_yield(void)
 {
     if (g_os.current_task == NULL)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (g_os.current_task->state == OS_TASK_RUNNING)
@@ -369,24 +369,24 @@ OsStatus os_task_yield(void)
 
     os_request_task_stop(g_os.current_task);
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_suspend(OsTaskHandle task)
+int os_task_suspend(OsTaskHandle task)
 {
     if (task == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (os_task_is_dead(task))
     {
-        return OS_STATUS_TASK_DEAD;
+        return -WM_EDEAD;
     }
 
     if (g_os.current_task == task && task->state == OS_TASK_RUNNING)
@@ -401,31 +401,31 @@ OsStatus os_task_suspend(OsTaskHandle task)
     }
     if (task->state == OS_TASK_WAITING)
     {
-        os_cancel_task_wait(task, OS_STATUS_BUSY);
+        os_cancel_task_wait(task, -WM_EBUSY);
     }
 
     os_set_task_suspended(task);
     os_task_priorities();
     os_recalculate_task_counters();
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_resume(OsTaskHandle task)
+int os_task_resume(OsTaskHandle task)
 {
     if (task == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (os_task_is_dead(task))
     {
-        return OS_STATUS_TASK_DEAD;
+        return -WM_EDEAD;
     }
 
     if (task->state == OS_TASK_SUSPENDED)
@@ -435,30 +435,30 @@ OsStatus os_task_resume(OsTaskHandle task)
         os_preempt_for_higher_priority_ready_task();
     }
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_set_priority(OsTaskHandle task, uint32_t priority)
+int os_task_set_priority(OsTaskHandle task, uint32_t priority)
 {
     if (task == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (os_task_is_dead(task))
     {
-        return OS_STATUS_TASK_DEAD;
+        return -WM_EDEAD;
     }
 
     task->base_priority = priority;
     os_task_priorities();
     os_preempt_for_higher_priority_ready_task();
-    return OS_STATUS_OK;
+    return 0;
 }
 
 uint32_t os_task_get_priority(OsTaskHandle task)
@@ -583,11 +583,11 @@ uint64_t os_task_get_fuel_used(OsTaskHandle task)
     return task->fuel_used;
 }
 
-OsStatus os_task_get_last_wait_status(OsTaskHandle task)
+int os_task_get_last_wait_status(OsTaskHandle task)
 {
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     return task->last_wait_status;
@@ -623,23 +623,23 @@ uint32_t os_task_get_exit_code(OsTaskHandle task)
     return task->exit_code;
 }
 
-OsStatus os_task_get_return_value(OsTaskHandle task, OsValue* out_value)
+int os_task_get_return_value(OsTaskHandle task, OsValue* out_value)
 {
     uint32_t value_count = 0U;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (task == NULL || out_value == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     status = os_task_get_return_values(task, out_value, 1U, &value_count);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
 
-    return value_count == 1U ? OS_STATUS_OK : OS_STATUS_ERROR;
+    return value_count == 1U ? 0 : -WM_EIO;
 }
 
 uint32_t os_task_get_return_value_count(OsTaskHandle task)
@@ -653,7 +653,7 @@ uint32_t os_task_get_return_value_count(OsTaskHandle task)
     return task->entry_return_count;
 }
 
-OsStatus os_task_get_return_values(
+int os_task_get_return_values(
     OsTaskHandle task,
     OsValue* out_values,
     uint32_t max_values,
@@ -663,28 +663,28 @@ OsStatus os_task_get_return_values(
     if (task == NULL || out_value_count == NULL ||
         (max_values > 0U && out_values == NULL))
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     *out_value_count = task->entry_return_count;
 
     if (task->exit_reason != OS_TASK_EXIT_RETURNED || task->entry_return_count == 0U)
     {
-        return OS_STATUS_ERROR;
+        return -WM_EIO;
     }
 
     if (max_values < task->entry_return_count)
     {
-        return OS_STATUS_BUFFER_TOO_SMALL;
+        return -WM_ETOOLONG;
     }
 
     memcpy(out_values, task->entry_return_values, (size_t)task->entry_return_count * sizeof(OsValue));
-    return OS_STATUS_OK;
+    return 0;
 }
 
 static OsTaskHandle os_task_allocate(void)
@@ -855,11 +855,11 @@ static void os_copy_task_name(OsTaskHandle task, const char* task_name)
     task->name[OS_TASK_NAME_MAX - 1U] = '\0';
 }
 
-static OsStatus os_task_copy_entry_args(OsTaskHandle task, OsValue* entry_args, uint32_t entry_arg_count)
+static int os_task_copy_entry_args(OsTaskHandle task, OsValue* entry_args, uint32_t entry_arg_count)
 {
     if (task == NULL || (entry_arg_count > 0U && entry_args == NULL))
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     task->entry_args = NULL;
@@ -867,18 +867,18 @@ static OsStatus os_task_copy_entry_args(OsTaskHandle task, OsValue* entry_args, 
 
     if (entry_arg_count == 0U)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
 
     task->entry_args = (OsValue*)calloc(entry_arg_count, sizeof(OsValue));
     if (task->entry_args == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
 
     memcpy(task->entry_args, entry_args, (size_t)entry_arg_count * sizeof(OsValue));
     task->entry_arg_count = entry_arg_count;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 static void os_task_free_entry_args(OsTaskHandle task)
@@ -922,7 +922,7 @@ void os_set_task_dead(OsTaskHandle task)
     {
         os_transfer_finish_task(task->id);
     }
-    os_cancel_task_wait(task, OS_STATUS_TASK_DEAD);
+    os_cancel_task_wait(task, -WM_EDEAD);
     os_kinds_release(task);
     os_kinds_forget(task);
     task->state = OS_TASK_DEAD;
@@ -1006,7 +1006,7 @@ void os_destroy_task(OsTaskHandle task)
     {
         os_transfer_finish_task(task->id);
     }
-    os_cancel_task_wait(task, OS_STATUS_TASK_DEAD);
+    os_cancel_task_wait(task, -WM_EDEAD);
     os_kinds_release(task);
     os_kinds_forget(task);
     os_record_task_exit(task, OS_TASK_EXIT_DELETED, 0U);

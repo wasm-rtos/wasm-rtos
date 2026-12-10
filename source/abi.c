@@ -149,27 +149,27 @@ void os_abi_save_task(OsTaskHandle task, OsSystemStream* stream)
     }
 }
 
-const char* os_abi_restore_task(OsTaskHandle task, OsSystemStream* stream)
+uint32_t os_abi_restore_task(OsTaskHandle task, OsSystemStream* stream)
 {
     uint32_t count = os_system_get32(stream);
     OsAbiState* state = NULL;
-    const char* lost = NULL;
+    uint32_t lost = 0U;
     uint32_t read = 0U;
 
     if (!os_system_ok(stream) || count == 0U)
     {
-        return NULL;
+        return 0;
     }
     if (count > OS_ABI_MAX_HANDLES)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
-        return NULL;
+        os_system_fail(stream, -WM_EINVAL);
+        return 0;
     }
     state = (OsAbiState*)calloc(1U, sizeof(OsAbiState));
     if (state == NULL)
     {
-        os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
-        return NULL;
+        os_system_fail(stream, -WM_ENOMEM);
+        return 0;
     }
     *os_task_abi_state(task) = state;
     for (read = 0U; read < count && os_system_ok(stream); ++read)
@@ -182,20 +182,20 @@ const char* os_abi_restore_task(OsTaskHandle task, OsSystemStream* stream)
         if (index >= OS_ABI_MAX_HANDLES || state->handles[index].type != OS_OBJECT_NONE ||
             type < (uint32_t)OS_OBJECT_QUEUE || type > (uint32_t)OS_OBJECT_DRIVER || id == 0U)
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
-            return NULL;
+            os_system_fail(stream, -WM_EINVAL);
+            return 0;
         }
         if (type == (uint32_t)OS_OBJECT_DRIVER)
         {
             /* The device as its driver restored it, under the id it has now. */
             char* interface = os_system_get_text(stream);
-            const char* gone = NULL;
+            uint32_t gone = 0U;
             driver = interface != NULL ? hw_driver_find(interface) : NULL;
             free(interface);
             id = os_system_ok(stream) ? os_system_device_id(stream, driver, id, &gone) : 0U;
             if (id == 0U)
             {
-                lost = lost != NULL ? lost : gone;
+                lost = lost != 0 ? lost : gone;
                 continue;
             }
         }
@@ -313,8 +313,8 @@ int32_t os_abi_open_named(OsObjectType type, const char* name, uint32_t length, 
 
 int32_t os_abi_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t length)
 {
-    OsStatus status = os_object_adopt(type, id, name, length);
-    if (status != OS_STATUS_OK)
+    int status = os_object_adopt(type, id, name, length);
+    if (status != 0)
     {
         os_object_release(type, id);
         return hw_abi_error(status);
@@ -336,14 +336,14 @@ static OS_HOST_FUNCTION(os_abi_wait_any)
     uint32_t handles[OS_ABI_MAX_HANDLES];
     uint32_t index = 0U;
     uint32_t ready = 0U;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     OS_ABI_UNUSED();
 
     if (count == 0U || count > OS_ABI_MAX_HANDLES)
     {
         OS_HOST_RETURN(-WR_EINVAL);
     }
-    if (os_guest_read(handles_address, handles, count * 4U) != OS_STATUS_OK)
+    if (os_guest_read(handles_address, handles, count * 4U) != 0)
     {
         OS_HOST_RETURN(-WR_EFAULT);
     }
@@ -359,12 +359,12 @@ static OS_HOST_FUNCTION(os_abi_wait_any)
         targets[index].id = entry->id;
         targets[index].driver = entry->driver;
     }
-    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
+    if (os_guest_begin((uint32_t*)raw_return) != 0)
     {
         OS_HOST_RETURN(-WR_EFAULT);
     }
     status = os_wait_any(targets, count, timeout_ms, &ready);
-    *raw_return = status == OS_STATUS_OK ? (int32_t)ready : hw_abi_error(status);
+    *raw_return = status == 0 ? (int32_t)ready : hw_abi_error(status);
     return os_guest_end();
 }
 
@@ -388,7 +388,7 @@ static int32_t os_abi_read_args(uint32_t address, uint32_t argc, char** out_stor
     {
         return -WR_ELIMIT;
     }
-    if (os_guest_check(address, argc * 8U) != OS_STATUS_OK)
+    if (os_guest_check(address, argc * 8U) != 0)
     {
         return -WR_EFAULT;
     }
@@ -411,7 +411,7 @@ static int32_t os_abi_read_args(uint32_t address, uint32_t argc, char** out_stor
             free(storage);
             return -WR_ETOOLONG;
         }
-        if (os_guest_read(text_address, storage + used, length) != OS_STATUS_OK)
+        if (os_guest_read(text_address, storage + used, length) != 0)
         {
             free(storage);
             return -WR_EFAULT;
@@ -424,11 +424,11 @@ static int32_t os_abi_read_args(uint32_t address, uint32_t argc, char** out_stor
     return 0;
 }
 
-static int32_t os_abi_child_handle(OsStatus status, OsTaskHandle child)
+static int32_t os_abi_child_handle(int status, OsTaskHandle child)
 {
     int32_t handle = 0;
 
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return hw_abi_error(status);
     }
@@ -462,7 +462,7 @@ OS_HOST_FUNCTION(os_abi_proc_spawn)
     OsGuestBuffer bytes;
     OsTaskHandle child = NULL;
     int32_t result = 0;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     OS_ABI_UNUSED();
 
     if (bytes_length == 0U)
@@ -476,15 +476,15 @@ OS_HOST_FUNCTION(os_abi_proc_spawn)
     }
     /* The kernel copies the image during the spawn. */
     status = os_guest_buffer_open(&bytes, bytes_address, bytes_length, OS_GUEST_IN);
-    if (status == OS_STATUS_OK)
+    if (status == 0)
     {
         status = os_task_spawn(&child, bytes.data, bytes_length, argc > 0U ? args : NULL, argc,
                                os_abi_child_priority(priority), stack_size);
         os_guest_buffer_drop(&bytes);
     }
-    else if (status != OS_STATUS_OUT_OF_MEMORY)
+    else if (status != -WM_ENOMEM)
     {
-        status = OS_STATUS_OUT_OF_BOUNDS;
+        status = -WM_EFAULT;
     }
     free(storage);
     OS_HOST_RETURN(os_abi_child_handle(status, child));
@@ -504,14 +504,14 @@ OS_HOST_FUNCTION(os_abi_proc_spawn_path)
     char* storage = NULL;
     OsTaskHandle child = NULL;
     int32_t result = 0;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     OS_ABI_UNUSED();
 
     if (path_length == 0U || path_length > OS_ABI_PATH_MAX)
     {
         OS_HOST_RETURN(path_length == 0U ? -WR_EINVAL : -WR_ETOOLONG);
     }
-    if (os_guest_read(path_address, path, path_length) != OS_STATUS_OK)
+    if (os_guest_read(path_address, path, path_length) != 0)
     {
         OS_HOST_RETURN(-WR_EFAULT);
     }
@@ -534,19 +534,19 @@ OS_HOST_FUNCTION(os_abi_proc_wait)
     OS_HOST_ARG(uint32_t, timeout_ms);
     OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_TASK);
     int32_t result = 0;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     OS_ABI_UNUSED();
 
     if (entry == NULL || !os_child_is_mine(entry->id))
     {
         OS_HOST_RETURN(-WR_EBADH);
     }
-    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
+    if (os_guest_begin((uint32_t*)raw_return) != 0)
     {
         OS_HOST_RETURN(-WR_EFAULT);
     }
     status = os_child_wait(entry->id, timeout_ms, &result);
-    *raw_return = status == OS_STATUS_OK ? result : hw_abi_error(status);
+    *raw_return = status == 0 ? result : hw_abi_error(status);
     return os_guest_end();
 }
 
@@ -660,14 +660,14 @@ static OS_HOST_FUNCTION(os_abi_absent_quiet)
 {
     OS_ABI_UNUSED();
     (void)os_host_slot;
-    return NULL;
+    return 0;
 }
 
 /*
  * A function of the type the program declares for the import, that reports
  * the call unsupported: -WR_EUNSUPPORTED.
  */
-static WmResult os_abi_absent_function(const WmModule* program, const char* name, WmFunc** out)
+static int os_abi_absent_function(const WmModule* program, const char* name, WmFunc** out)
 {
     static const char letters[] = { 'i', 'I', 'f', 'F' };
     const uint8_t* params = NULL;
@@ -682,14 +682,14 @@ static WmResult os_abi_absent_function(const WmModule* program, const char* name
         !wm_module_import_type(program, name, &params, &param_count, &results, &result_count) ||
         param_count + 4U > sizeof(signature) || result_count > 1U)
     {
-        return NULL;
+        return 0;
     }
     for (index = 0U; index < param_count + result_count; ++index)
     {
         uint8_t type = index < result_count ? results[index] : params[index - result_count];
         if (type != WM_I32 && type != WM_I64 && type != WM_F32 && type != WM_F64)
         {
-            return NULL;
+            return 0;
         }
     }
     signature[length++] = result_count != 0U ? letters[WM_I32 - results[0]] : 'v';
@@ -714,7 +714,7 @@ static WmResult os_abi_absent_function(const WmModule* program, const char* name
  * does not have, get calls that report themselves unsupported, made to the
  * type program declares (when program is given).
  */
-static WmResult os_abi_resolve(const WmModule* program, const char* module, uint32_t module_length,
+static int os_abi_resolve(const WmModule* program, const char* module, uint32_t module_length,
                                const char* name, uint32_t name_length, int absent, WmFunc** out)
 {
     const uint32_t prefix_length = (uint32_t)(sizeof(WR_KERNEL_PREFIX) - 1U);
@@ -729,7 +729,7 @@ static WmResult os_abi_resolve(const WmModule* program, const char* module, uint
     /* What it does not have it answers in the first round (unsupported calls), not after the other tables. */
     if (absent)
     {
-        return NULL;
+        return 0;
     }
     for (index = 0U; index < (uint32_t)(sizeof(g_abi_imports) / sizeof(g_abi_imports[0])); ++index)
     {
@@ -770,11 +770,11 @@ static WmResult os_abi_resolve(const WmModule* program, const char* module, uint
     }
     if (!versioned)
     {
-        return NULL;
+        return 0;
     }
     if (known)
     {
-        return minor > OS_ABI_VERSION_MINOR ? os_abi_absent_function(program, name, out) : NULL;
+        return minor > OS_ABI_VERSION_MINOR ? os_abi_absent_function(program, name, out) : 0;
     }
     /* The devices' interfaces: their library finds the call. */
     {
@@ -786,7 +786,7 @@ static WmResult os_abi_resolve(const WmModule* program, const char* module, uint
         }
         if (offered)
         {
-            return minor > OS_ABI_VERSION_MINOR ? os_abi_absent_function(program, name, out) : NULL;
+            return minor > OS_ABI_VERSION_MINOR ? os_abi_absent_function(program, name, out) : 0;
         }
     }
     return os_abi_absent_function(program, name, out);

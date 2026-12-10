@@ -46,7 +46,7 @@ typedef struct OsSystemDevice
     const HwDriver* driver;
     uint32_t old_id;
     uint32_t new_id;
-    const char* reason;
+    uint32_t reason;
 } OsSystemDevice;
 
 struct HwSystemStream
@@ -54,7 +54,7 @@ struct HwSystemStream
     OsSnapshotWrite write;
     OsSnapshotRead read;
     void* context;
-    OsStatus status;
+    int status;
     /* While set, puts and gets go through chunks: the engine's snapshot, a driver's part. */
     uint8_t chunked;
     uint8_t chunk_end;
@@ -66,36 +66,35 @@ struct HwSystemStream
     uint32_t device_capacity;
 };
 
-static const char os_system_stream_failed[] = "system stream failed";
 
 /* ---- The stream ----------------------------------------------------------- */
 
-void os_system_fail(OsSystemStream* stream, OsStatus status)
+void os_system_fail(OsSystemStream* stream, int status)
 {
-    if (stream->status == OS_STATUS_OK)
+    if (stream->status == 0)
     {
         stream->status = status;
     }
 }
 
-void os_system_refuse(OsSystemStream* stream, OsStatus status, const char* why)
+void os_system_refuse(OsSystemStream* stream, int code, uint32_t reason)
 {
-    if (stream->status == OS_STATUS_OK)
+    if (stream->status == 0)
     {
-        os_set_last_error(NULL, "system_save", why, status);
-        stream->status = status;
+        stream->status = wm_fail(code, reason);
+        os_set_last_error(NULL, "system_save", stream->status, stream->status);
     }
 }
 
 uint8_t os_system_ok(const OsSystemStream* stream)
 {
-    return stream->status == OS_STATUS_OK ? 1U : 0U;
+    return stream->status == 0 ? 1U : 0U;
 }
 
 /* Straight to the host's callbacks. */
 static void os_system_write(OsSystemStream* stream, const void* data, uint32_t size)
 {
-    if (stream->status == OS_STATUS_OK && size > 0U)
+    if (stream->status == 0 && size > 0U)
     {
         stream->status = stream->write(stream->context, data, size);
     }
@@ -103,11 +102,11 @@ static void os_system_write(OsSystemStream* stream, const void* data, uint32_t s
 
 static void os_system_read(OsSystemStream* stream, void* data, uint32_t size)
 {
-    if (stream->status == OS_STATUS_OK && size > 0U)
+    if (stream->status == 0 && size > 0U)
     {
         stream->status = stream->read(stream->context, data, size);
     }
-    if (stream->status != OS_STATUS_OK)
+    if (stream->status != 0)
     {
         memset(data, 0, size);
     }
@@ -170,7 +169,7 @@ static void os_system_chunk_next(OsSystemStream* stream)
     length = os_system_decode32(bytes);
     if (length > OS_SYSTEM_CHUNK)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
         length = 0U;
     }
     stream->chunk_left = length;
@@ -188,7 +187,7 @@ static void os_system_chunks_end_read(OsSystemStream* stream, uint8_t whole)
             uint32_t take = stream->chunk_left < sizeof(skipped) ? stream->chunk_left : (uint32_t)sizeof(skipped);
             if (whole)
             {
-                os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+                os_system_fail(stream, -WM_EINVAL);
                 break;
             }
             os_system_read(stream, skipped, take);
@@ -201,7 +200,7 @@ static void os_system_chunks_end_read(OsSystemStream* stream, uint8_t whole)
         os_system_chunk_next(stream);
         if (whole && !stream->chunk_end)
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
     }
     stream->chunked = 0U;
@@ -252,7 +251,7 @@ void os_system_get(OsSystemStream* stream, void* data, uint32_t size)
             if (stream->chunk_end)
             {
                 /* More is read than was written: the stream is broken. */
-                os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+                os_system_fail(stream, -WM_EINVAL);
             }
             continue;
         }
@@ -320,7 +319,7 @@ uint32_t os_system_get_bytes(OsSystemStream* stream, void* out, uint32_t max)
     }
     if (length > max)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
         return 0U;
     }
     os_system_get(stream, out, length);
@@ -338,13 +337,13 @@ char* os_system_get_text(OsSystemStream* stream)
     }
     if (length > OS_SYSTEM_TEXT_MAX)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
         return NULL;
     }
     text = (char*)malloc((size_t)length + 1U);
     if (text == NULL)
     {
-        os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+        os_system_fail(stream, -WM_ENOMEM);
         return NULL;
     }
     os_system_get(stream, text, length);
@@ -363,7 +362,7 @@ uint32_t os_system_get_max(OsSystemStream* stream, uint32_t max)
     uint32_t value = os_system_get32(stream);
     if (value > max)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
         return 0U;
     }
     return value;
@@ -382,24 +381,24 @@ void os_system_skip(OsSystemStream* stream, uint32_t size)
 }
 
 /* The engine's snapshot goes in chunks, through these. */
-static WmResult os_system_engine_write(void* context, const void* data, uint32_t size)
+static int os_system_engine_write(void* context, const void* data, uint32_t size)
 {
     OsSystemStream* stream = (OsSystemStream*)context;
     os_system_put(stream, data, size);
-    return os_system_ok(stream) ? NULL : os_system_stream_failed;
+    return os_system_ok(stream) ? 0 : stream->status;
 }
 
-static WmResult os_system_engine_read(void* context, void* data, uint32_t size)
+static int os_system_engine_read(void* context, void* data, uint32_t size)
 {
     OsSystemStream* stream = (OsSystemStream*)context;
     os_system_get(stream, data, size);
-    return os_system_ok(stream) ? NULL : os_system_stream_failed;
+    return os_system_ok(stream) ? 0 : stream->status;
 }
 
 /* ---- Devices ------------------------------------------------------------- */
 
 void os_system_device(OsSystemStream* stream, const HwDriver* driver, uint32_t old_id, uint32_t new_id,
-                      const char* reason)
+                      uint32_t reason)
 {
     if (stream->device_count == stream->device_capacity)
     {
@@ -407,7 +406,7 @@ void os_system_device(OsSystemStream* stream, const HwDriver* driver, uint32_t o
         OsSystemDevice* devices = (OsSystemDevice*)realloc(stream->devices, capacity * sizeof(OsSystemDevice));
         if (devices == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         stream->devices = devices;
@@ -416,19 +415,19 @@ void os_system_device(OsSystemStream* stream, const HwDriver* driver, uint32_t o
     stream->devices[stream->device_count].driver = driver;
     stream->devices[stream->device_count].old_id = old_id;
     stream->devices[stream->device_count].new_id = new_id;
-    stream->devices[stream->device_count].reason = new_id != 0U ? NULL
-        : reason != NULL ? reason : "a device it held is gone";
+    stream->devices[stream->device_count].reason = new_id != 0U ? 0U
+        : reason != 0U ? reason : OS_REASON_DEVICE_GONE;
     ++stream->device_count;
 }
 
-uint32_t os_system_device_id(OsSystemStream* stream, const HwDriver* driver, uint32_t old_id, const char** out_reason)
+uint32_t os_system_device_id(OsSystemStream* stream, const HwDriver* driver, uint32_t old_id, uint32_t* out_reason)
 {
     uint32_t index = 0U;
 
-    *out_reason = NULL;
+    *out_reason = 0U;
     if (driver == NULL)
     {
-        *out_reason = "a device it held is gone";
+        *out_reason = OS_REASON_DEVICE_GONE;
         return 0U;
     }
     for (index = 0U; index < stream->device_count; ++index)
@@ -440,7 +439,7 @@ uint32_t os_system_device_id(OsSystemStream* stream, const HwDriver* driver, uin
         }
     }
     /* Not restored by its driver: it was not saved, so the stream is broken. */
-    os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+    os_system_fail(stream, -WM_EINVAL);
     return 0U;
 }
 
@@ -721,10 +720,10 @@ static void os_system_save_task(OsSystemStream* stream, OsTaskHandle task)
     os_system_put32(stream, task->wasm_started);
     if (task->wasm_started && os_system_ok(stream))
     {
-        WmResult result = NULL;
+        int result = 0;
         os_system_chunks_begin(stream);
         result = wm_snapshot_write(task->wasm_runtime, task->wasm_instance, os_system_engine_write, stream);
-        if (result != NULL && os_system_ok(stream))
+        if (result != 0 && os_system_ok(stream))
         {
             os_set_last_error(task, "system_save", result, os_wasm_snapshot_result_to_status(result));
             os_system_fail(stream, os_wasm_snapshot_result_to_status(result));
@@ -763,7 +762,7 @@ static void os_system_save_drivers(OsSystemStream* stream)
 }
 
 /* Whether every task can be saved now; the reason in the last error when not. */
-static OsStatus os_system_check(void)
+static int os_system_check(void)
 {
     OsTaskHandle task = NULL;
 
@@ -777,50 +776,50 @@ static OsStatus os_system_check(void)
         }
         if (task->wait_type == OS_TASK_WAIT_TRANSFER || task->wait_type == OS_TASK_WAIT_PAGE)
         {
-            os_set_last_error(task, "system_save", "a transfer or page is on its way: try after the next slice",
-                              OS_STATUS_BUSY);
-            return OS_STATUS_BUSY;
+            os_set_last_error(task, "system_save", OS_FAIL(ON_ITS_WAY),
+                              -WM_EBUSY);
+            return -WM_EBUSY;
         }
         for (index = 0U; index < task->wait_target_count; ++index)
         {
             if (task->wait_targets[index].type == OS_OBJECT_DRIVER && task->wait_targets[index].driver->save == NULL)
             {
-                os_set_last_error(task, "system_save", "unsupported: it waits for a device that cannot be saved",
-                                  OS_STATUS_UNSUPPORTED);
-                return OS_STATUS_UNSUPPORTED;
+                os_set_last_error(task, "system_save", OS_FAIL(WAITS_FOR_UNSAVED_DEVICE),
+                                  -WM_EUNSUPPORTED);
+                return -WM_EUNSUPPORTED;
             }
         }
         if (os_abi_task_device(task) != NULL)
         {
-            os_set_last_error(task, "system_save", "unsupported: it holds a device whose driver cannot save it",
-                              OS_STATUS_UNSUPPORTED);
-            return OS_STATUS_UNSUPPORTED;
+            os_set_last_error(task, "system_save", OS_FAIL(HOLDS_UNSAVED_DEVICE),
+                              -WM_EUNSUPPORTED);
+            return -WM_EUNSUPPORTED;
         }
     }
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_system_save(OsSnapshotWrite write, void* context)
+int os_system_save(OsSnapshotWrite write, void* context)
 {
     OsSystemStream stream;
     OsTaskHandle task = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     uint32_t count = 0U;
 
     if (write == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     if (!g_os.initialized)
     {
-        return OS_STATUS_ERROR;
+        return -WM_EIO;
     }
     if (g_os.current_task != NULL || g_os.processing_time_events)
     {
-        return OS_STATUS_BUSY;
+        return -WM_EBUSY;
     }
     status = os_system_check();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -830,7 +829,7 @@ OsStatus os_system_save(OsSnapshotWrite write, void* context)
         if (task->swapped && task->state != OS_TASK_DEAD)
         {
             status = os_task_swap_in(task);
-            if (status != OS_STATUS_OK)
+            if (status != 0)
             {
                 return status;
             }
@@ -867,13 +866,13 @@ OsStatus os_system_save(OsSnapshotWrite write, void* context)
         os_system_save_task(&stream, task);
     }
 
-    if (stream.status == OS_STATUS_OK)
+    if (stream.status == 0)
     {
         os_clear_last_error();
     }
     else if (g_os.last_error.phase == NULL || strcmp(g_os.last_error.phase, "system_save") != 0)
     {
-        os_set_last_error(NULL, "system_save", os_system_stream_failed, stream.status);
+        os_set_last_error(NULL, "system_save", stream.status, stream.status);
     }
     return stream.status;
 }
@@ -889,8 +888,8 @@ typedef struct OsSystemLinks
     uint32_t timer_count;
     uint32_t last_scheduled_id;
     /* Why each task is not restored, in list order; NULL for one that is. */
-    const char** lost;
-    OsStatus* lost_status;
+    uint32_t* lost;
+    int* lost_status;
     uint32_t task_count;
 } OsSystemLinks;
 
@@ -943,7 +942,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         uint32_t bytes = 0U;
         if (queue == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         os_system_append(OS_OBJECT_QUEUE, &tail, &queue->object);
@@ -963,14 +962,14 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
             queue->item_count > OS_SYSTEM_BYTES_MAX / queue->item_size || queue->count > queue->item_count ||
             queue->head >= queue->item_count || queue->tail >= queue->item_count)
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
             return;
         }
         bytes = queue->item_size * queue->item_count;
         queue->storage = (uint8_t*)malloc(bytes);
         if (queue->storage == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         os_system_get(stream, queue->storage, bytes);
@@ -983,7 +982,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         links->mutex_owners = (uint32_t*)calloc(count, sizeof(uint32_t));
         if (links->mutex_owners == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         links->mutex_count = count;
@@ -993,7 +992,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         OsMutexHandle mutex = (OsMutexHandle)calloc(1U, sizeof(struct OsMutex));
         if (mutex == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         os_system_append(OS_OBJECT_MUTEX, &tail, &mutex->object);
@@ -1003,7 +1002,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         if (os_system_ok(stream) &&
             (!os_system_id_ok(mutex->object.id, OS_NEXT_ID(OS_OBJECT_MUTEX)) || os_mutex_find_by_id(mutex->object.id) != mutex))
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
     }
 
@@ -1014,7 +1013,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         OsSemaphoreHandle semaphore = (OsSemaphoreHandle)calloc(1U, sizeof(struct OsSemaphore));
         if (semaphore == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         os_system_append(OS_OBJECT_SEMAPHORE, &tail, &semaphore->object);
@@ -1027,7 +1026,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
              os_semaphore_find_by_id(semaphore->object.id) != semaphore || semaphore->max_count == 0U ||
              semaphore->count > semaphore->max_count))
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
     }
 
@@ -1038,7 +1037,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         OsEventGroupHandle event_group = (OsEventGroupHandle)calloc(1U, sizeof(struct OsEventGroup));
         if (event_group == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         os_system_append(OS_OBJECT_EVENT_GROUP, &tail, &event_group->object);
@@ -1049,7 +1048,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
             (!os_system_id_ok(event_group->object.id, OS_NEXT_ID(OS_OBJECT_EVENT_GROUP)) ||
              os_event_group_find_by_id(event_group->object.id) != event_group))
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
     }
 
@@ -1060,7 +1059,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         links->timer_targets = (uint32_t*)calloc(count, sizeof(uint32_t));
         if (links->timer_targets == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         links->timer_count = count;
@@ -1070,7 +1069,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
         OsTimerHandle timer = (OsTimerHandle)calloc(1U, sizeof(struct OsTimer));
         if (timer == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         os_system_append(OS_OBJECT_TIMER, &tail, &timer->object);
@@ -1090,7 +1089,7 @@ static void os_system_restore_objects(OsSystemStream* stream, OsSystemLinks* lin
             (!os_system_id_ok(timer->object.id, OS_NEXT_ID(OS_OBJECT_TIMER)) || os_timer_find_by_id(timer->object.id) != timer ||
              timer->period_ms == 0U || timer->period_ms > (uint32_t)INT32_MAX))
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
     }
 }
@@ -1133,12 +1132,12 @@ static void os_system_link_wait(OsSystemStream* stream, OsTaskHandle task, uint3
     }
     if (!found)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
     }
 }
 
 /* The module of a task that lives, found again; why it cannot be, or NULL. */
-static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle task, OsModuleFind find,
+static uint32_t os_system_restore_module(OsSystemStream* stream, OsTaskHandle task, OsModuleFind find,
                                             void* find_context)
 {
     uint32_t source = os_system_get_max(stream, OS_SYSTEM_MODULE_BYTES);
@@ -1147,7 +1146,7 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
     uint32_t hash = 0U;
     const uint8_t* bytes = NULL;
     uint32_t found_size = 0U;
-    const char* reason = NULL;
+    uint32_t reason = 0U;
 
     if (source == OS_SYSTEM_MODULE_PATH)
     {
@@ -1155,33 +1154,33 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
     }
     if ((source == OS_SYSTEM_MODULE_NONE) != (task->state == OS_TASK_DEAD))
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
     }
     if (source == OS_SYSTEM_MODULE_NONE || !os_system_ok(stream))
     {
         free(path);
-        return NULL;
+        return 0;
     }
     size = os_system_get_max(stream, OS_SYSTEM_BYTES_MAX);
     hash = os_system_get32(stream);
     if (!os_system_ok(stream) || size == 0U || (source == OS_SYSTEM_MODULE_PATH && path == NULL))
     {
         free(path);
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
-        return NULL;
+        os_system_fail(stream, -WM_EINVAL);
+        return 0;
     }
 
     if (source == OS_SYSTEM_MODULE_HOST)
     {
-        if (find == NULL || find(find_context, task->name, &bytes, &found_size) != OS_STATUS_OK || bytes == NULL)
+        if (find == NULL || find(find_context, task->name, &bytes, &found_size) != 0 || bytes == NULL)
         {
-            reason = "its module was not found";
+            reason = OS_REASON_MODULE_NOT_FOUND;
         }
     }
     else if (task->process == NULL)
     {
         /* Only a process's module was saved by its path or its bytes. */
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
     }
     else if (source == OS_SYSTEM_MODULE_PATH)
     {
@@ -1189,14 +1188,14 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
         process->image_path = path;
         path = NULL;
         /* A process restored with others of its program shares it again; without a file system, it is lost. */
-        if (g_os.fs != NULL && g_os.fs->program_from_path(process->image_path, &process->program) == OS_STATUS_OK)
+        if (g_os.fs != NULL && g_os.fs->program_from_path(process->image_path, &process->program) == 0)
         {
             bytes = process->program->bytes;
             found_size = process->program->size;
         }
         else
         {
-            reason = "its program file is gone";
+            reason = OS_REASON_PROGRAM_FILE_GONE;
         }
     }
     else
@@ -1206,7 +1205,7 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
         if (copy == NULL)
         {
             os_system_skip(stream, size);
-            reason = "out of memory for its module";
+            reason = OS_REASON_MODULE_OUT_OF_MEMORY;
         }
         else
         {
@@ -1216,9 +1215,9 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
             {
                 free(copy);
             }
-            else if (os_program_adopt(copy, size, &process->program) != OS_STATUS_OK)
+            else if (os_program_adopt(copy, size, &process->program) != 0)
             {
-                reason = "out of memory for its module";
+                reason = OS_REASON_MODULE_OUT_OF_MEMORY;
             }
             else
             {
@@ -1228,35 +1227,36 @@ static const char* os_system_restore_module(OsSystemStream* stream, OsTaskHandle
         }
     }
     free(path);
-    if (!os_system_ok(stream) || reason != NULL)
+    if (!os_system_ok(stream) || reason != 0)
     {
         return reason;
     }
     if (found_size != size || os_system_module_hash(bytes, found_size) != hash)
     {
-        return "its module changed";
+        return OS_REASON_MODULE_CHANGED;
     }
     task->wasm_bytes = (uint8_t*)bytes;
     task->wasm_size = size;
-    return NULL;
+    return 0;
 }
 
 /* The engine's side of a task that lives: its runtime made again and its snapshot loaded. */
-static const char* os_system_restore_engine(OsSystemStream* stream, OsTaskHandle task, uint8_t lost,
-                                            OsStatus* out_status)
+static uint32_t os_system_restore_engine(OsSystemStream* stream, OsTaskHandle task, uint8_t lost,
+                                            int* out_status)
 {
     uint32_t started = os_system_get_max(stream, 1U);
-    WmResult result = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int result = 0;
+    uint32_t why = 0U;
+    int status = 0;
 
     if (!os_system_ok(stream))
     {
-        return NULL;
+        return 0;
     }
     if (started != task->wasm_started)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
-        return NULL;
+        os_system_fail(stream, -WM_EINVAL);
+        return 0;
     }
     if (started)
     {
@@ -1266,35 +1266,36 @@ static const char* os_system_restore_engine(OsSystemStream* stream, OsTaskHandle
     {
         status = os_task_create_wasm(task, task->wasm_bytes, task->wasm_size, task->entry_function_name,
                                      task->stack_size);
-        if (status == OS_STATUS_OK && started)
+        if (status == 0 && started)
         {
             result = wm_snapshot_read(task->wasm_runtime, task->wasm_instance, os_system_engine_read, stream);
-            status = result == os_system_stream_failed ? stream->status : os_wasm_snapshot_result_to_status(result);
+            why = result < 0 ? wm_last_reason() : 0U;
+            status = !os_system_ok(stream) ? stream->status : os_wasm_snapshot_result_to_status(result);
         }
     }
     if (started)
     {
-        os_system_chunks_end_read(stream, (uint8_t)(!lost && status == OS_STATUS_OK));
+        os_system_chunks_end_read(stream, (uint8_t)(!lost && status == 0));
     }
-    if (lost || !os_system_ok(stream) || status == OS_STATUS_OK)
+    if (lost || !os_system_ok(stream) || status == 0)
     {
-        return NULL;
+        return 0;
     }
     *out_status = status;
-    return result != NULL ? result
-                          : g_os.last_error.result != NULL ? g_os.last_error.result : "its program cannot be loaded";
+    return result != 0 ? why
+                       : g_os.last_error.result != 0 ? g_os.last_error.reason : OS_REASON_PROGRAM_UNLOADABLE;
 }
 
 static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, OsModuleFind find, void* find_context,
-                                   const char** out_lost, OsStatus* out_lost_status)
+                                   uint32_t* out_lost, int* out_lost_status)
 {
     uint32_t index = 0U;
     uint32_t wait_object_id = 0U;
     uint32_t item_size = 0U;
     char* name = NULL;
-    const char* lost = NULL;
+    uint32_t lost = 0U;
     /* A device it waits for that is gone. */
-    const char* devices_lost = NULL;
+    uint32_t devices_lost = 0U;
 
     task->id = os_system_get32(stream);
     name = os_system_get_text(stream);
@@ -1314,7 +1315,7 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         (!os_system_id_ok(task->id, g_os.next_task_id) || os_task_find_by_id(task->id) != task ||
          task->state == OS_TASK_RUNNING))
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
     }
 
     task->wait_type = (OsTaskWaitType)os_system_get_max(stream, (uint32_t)OS_TASK_WAIT_SIGNAL);
@@ -1327,13 +1328,13 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         if (task->wait_type != OS_TASK_WAIT_QUEUE_SEND || task->wait_object.queue == NULL ||
             item_size != task->wait_object.queue->item_size)
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
             return;
         }
         task->wait_queue_item = (uint8_t*)malloc(item_size);
         if (task->wait_queue_item == NULL)
         {
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
         os_system_get(stream, task->wait_queue_item, item_size);
@@ -1345,7 +1346,7 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
     {
         char* interface = os_system_get_text(stream);
         const HwDriver* driver = interface != NULL ? hw_driver_find(interface) : NULL;
-        const char* gone = NULL;
+        uint32_t gone = 0U;
         uint32_t id = os_system_ok(stream) ? os_system_device_id(stream, driver, task->wait_bits & 0x00FFFFFFU, &gone) : 0U;
         free(interface);
         if (id != 0U)
@@ -1364,7 +1365,7 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
     task->wait_return_offset = os_system_get32(stream);
     task->wait_return_kind = (OsWaitReturnKind)os_system_get_max(stream, (uint32_t)OS_WAIT_RETURN_ABI);
     task->last_wait_value = os_system_get32(stream);
-    task->last_wait_status = (OsStatus)os_system_get32(stream);
+    task->last_wait_status = (int)os_system_get32(stream);
     task->wait_target_count = os_system_get_max(stream, OS_SYSTEM_TEXT_MAX);
     if (task->wait_target_count > 0U && os_system_ok(stream))
     {
@@ -1372,7 +1373,7 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         if (task->wait_targets == NULL)
         {
             task->wait_target_count = 0U;
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
     }
@@ -1382,23 +1383,23 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         task->wait_targets[index].id = os_system_get32(stream);
         if (type < (uint32_t)OS_OBJECT_QUEUE || type > (uint32_t)OS_OBJECT_DRIVER)
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
         task->wait_targets[index].type = (OsObjectType)type;
         if (type == (uint32_t)OS_OBJECT_DRIVER && os_system_ok(stream))
         {
             /* A device it waits for, under the id it has now. */
             char* interface = os_system_get_text(stream);
-            const char* gone = NULL;
+            uint32_t gone = 0U;
             task->wait_targets[index].driver = interface != NULL ? hw_driver_find(interface) : NULL;
             free(interface);
             task->wait_targets[index].id = os_system_ok(stream)
                 ? os_system_device_id(stream, task->wait_targets[index].driver, task->wait_targets[index].id, &gone)
                 : 0U;
-            devices_lost = devices_lost != NULL ? devices_lost : gone;
+            devices_lost = devices_lost != 0 ? devices_lost : gone;
         }
     }
-    if (devices_lost != NULL)
+    if (devices_lost != 0)
     {
         /* It waits for a device that is gone: it ends, and nothing may look at that device for it. */
         free(task->wait_targets);
@@ -1424,7 +1425,7 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         if (task->entry_args == NULL)
         {
             task->entry_arg_count = 0U;
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
     }
@@ -1445,7 +1446,7 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         if (task->entry_return_values == NULL)
         {
             task->entry_return_count = 0U;
-            os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(stream, -WM_ENOMEM);
             return;
         }
     }
@@ -1470,14 +1471,14 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
         /* A task the host made has none of a process's state. */
         if (!spawned && (parent_id != 0U || flags[0] != 0U || flags[1] != 0U || flags[2] != 0U || argc != 0U))
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
         if (spawned && os_system_ok(stream))
         {
             task->process = (OsProcess*)calloc(1U, sizeof(OsProcess));
             if (task->process == NULL)
             {
-                os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+                os_system_fail(stream, -WM_ENOMEM);
             }
             else
             {
@@ -1496,7 +1497,7 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
                 arguments[read] = os_system_get_text(stream);
                 if (arguments[read] == NULL)
                 {
-                    os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+                    os_system_fail(stream, -WM_EINVAL);
                 }
             }
             if (os_system_ok(stream) && argc > 0U)
@@ -1512,7 +1513,7 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
                 argv = (char**)malloc(total);
                 if (argv == NULL)
                 {
-                    os_system_fail(stream, OS_STATUS_OUT_OF_MEMORY);
+                    os_system_fail(stream, -WM_ENOMEM);
                 }
                 else
                 {
@@ -1541,32 +1542,32 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
     }
 
     lost = os_system_restore_module(stream, task, find, find_context);
-    *out_lost_status = OS_STATUS_WASM_ERROR;
+    *out_lost_status = -WM_EBADPROGRAM;
     {
-        const char* handles = os_abi_restore_task(task, stream);
-        lost = lost != NULL ? lost : handles != NULL ? handles : devices_lost;
+        uint32_t handles = os_abi_restore_task(task, stream);
+        lost = lost != 0 ? lost : handles != 0 ? handles : devices_lost;
     }
     if (g_os.fs != NULL)
     {
-        const char* files = g_os.fs->restore_task(task->id, stream, (uint8_t)(lost == NULL && task->state != OS_TASK_DEAD));
-        lost = lost != NULL ? lost : files;
+        uint32_t files = g_os.fs->restore_task(task->id, stream, (uint8_t)(lost == 0 && task->state != OS_TASK_DEAD));
+        lost = lost != 0 ? lost : files;
     }
     else if (os_system_get32(stream) != 0U)
     {
         /* Saved with files open, read where no file system is mounted: as a system of other features. */
-        os_system_fail(stream, OS_STATUS_UNSUPPORTED);
+        os_system_fail(stream, -WM_EUNSUPPORTED);
     }
     if (task->state == OS_TASK_DEAD)
     {
         if (os_system_get32(stream) != 0U)
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
         return;
     }
     {
-        const char* engine = os_system_restore_engine(stream, task, (uint8_t)(lost != NULL), out_lost_status);
-        lost = lost != NULL ? lost : engine;
+        uint32_t engine = os_system_restore_engine(stream, task, (uint8_t)(lost != 0), out_lost_status);
+        lost = lost != 0 ? lost : engine;
     }
     *out_lost = lost;
 }
@@ -1652,7 +1653,7 @@ static void os_system_link(OsSystemStream* stream, const OsSystemLinks* links)
         mutex->owner = links->mutex_owners[index] != 0U ? os_task_find_by_id(links->mutex_owners[index]) : NULL;
         if (links->mutex_owners[index] != 0U && mutex->owner == NULL)
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
     }
     for (index = 0U; timer != NULL && index < links->timer_count; ++index, timer = (OsTimerHandle)timer->object.next)
@@ -1660,27 +1661,27 @@ static void os_system_link(OsSystemStream* stream, const OsSystemLinks* links)
         timer->target_task = links->timer_targets[index] != 0U ? os_task_find_by_id(links->timer_targets[index]) : NULL;
         if (links->timer_targets[index] != 0U && timer->target_task == NULL)
         {
-            os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+            os_system_fail(stream, -WM_EINVAL);
         }
     }
     g_os.last_scheduled_task = links->last_scheduled_id != 0U ? os_task_find_by_id(links->last_scheduled_id) : NULL;
     if (links->last_scheduled_id != 0U && g_os.last_scheduled_task == NULL)
     {
-        os_system_fail(stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(stream, -WM_EINVAL);
     }
 }
 
 /* A task that could not be restored ends as one that traps: its objects and its parent see it end. */
-static void os_system_end_lost(OsTaskHandle task, const char* reason, OsStatus status)
+static void os_system_end_lost(OsTaskHandle task, uint32_t reason, int status)
 {
     os_task_drop_wasm(task, 0U);
-    os_set_last_error(task, "restore", reason, status);
+    os_set_last_error(task, "restore", wm_fail(-status, reason), status);
     os_task_record_error(task);
     os_record_task_exit(task, OS_TASK_EXIT_WASM_ERROR, 1U);
     os_set_task_dead(task);
 }
 
-OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, void* find_context,
+int os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, void* find_context,
                            uint32_t slept_ms)
 {
     OsSystemStream stream;
@@ -1694,18 +1695,18 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
 
     if (read == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     if (!g_os.initialized)
     {
-        return OS_STATUS_ERROR;
+        return -WM_EIO;
     }
     /* Into a kernel started afresh: the stream's ids would meet the ones made since. */
     if (g_os.task_list != NULL || g_os.current_task != NULL || OS_OBJECTS(OS_OBJECT_QUEUE) != NULL ||
         OS_OBJECTS(OS_OBJECT_MUTEX) != NULL || OS_OBJECTS(OS_OBJECT_SEMAPHORE) != NULL ||
         OS_OBJECTS(OS_OBJECT_EVENT_GROUP) != NULL || OS_OBJECTS(OS_OBJECT_TIMER) != NULL)
     {
-        return OS_STATUS_BUSY;
+        return -WM_EBUSY;
     }
 
     memset(&stream, 0, sizeof(stream));
@@ -1714,12 +1715,12 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
     stream.context = context;
     if (os_system_get32(&stream) != OS_SYSTEM_MAGIC || os_system_get32(&stream) != OS_SYSTEM_VERSION)
     {
-        os_system_fail(&stream, OS_STATUS_INVALID_ARGUMENT);
+        os_system_fail(&stream, -WM_EINVAL);
     }
     if (os_system_get32(&stream) != OS_SYSTEM_FEATURES)
     {
         /* Saved by a kernel built with other features. */
-        os_system_fail(&stream, OS_STATUS_UNSUPPORTED);
+        os_system_fail(&stream, -WM_EUNSUPPORTED);
     }
     g_os.tick_ms = os_system_get32(&stream);
     g_os.tick_ms_extended = os_system_get64(&stream);
@@ -1744,11 +1745,11 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
     count = os_system_get32(&stream);
     if (os_system_ok(&stream) && count > 0U)
     {
-        links.lost = (const char**)calloc(count, sizeof(const char*));
-        links.lost_status = (OsStatus*)calloc(count, sizeof(OsStatus));
+        links.lost = (uint32_t*)calloc(count, sizeof(uint32_t));
+        links.lost_status = (int*)calloc(count, sizeof(int));
         if (links.lost == NULL || links.lost_status == NULL)
         {
-            os_system_fail(&stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(&stream, -WM_ENOMEM);
         }
         links.task_count = count;
     }
@@ -1757,7 +1758,7 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
         task = (OsTaskHandle)calloc(1U, sizeof(struct OsTask));
         if (task == NULL)
         {
-            os_system_fail(&stream, OS_STATUS_OUT_OF_MEMORY);
+            os_system_fail(&stream, -WM_ENOMEM);
             break;
         }
         OS_SYSTEM_APPEND(g_os.task_list, tail, task);
@@ -1770,9 +1771,9 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
 
     if (!os_system_ok(&stream))
     {
-        OsStatus status = stream.status;
+        int status = stream.status;
         os_system_clear(&stream, tick_ms, tick_ms_extended);
-        os_set_last_error(NULL, "system_restore", "the stream does not fit this system", status);
+        os_set_last_error(NULL, "system_restore", wm_fail(WM_EMISMATCH, OS_REASON_STREAM_MISMATCH), status);
         free(links.mutex_owners);
         free(links.timer_targets);
         free(links.lost);
@@ -1786,7 +1787,7 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
     for (index = 0U, task = g_os.task_list; task != NULL && index < links.task_count; ++index)
     {
         OsTaskHandle next = task->next;
-        if (links.lost[index] != NULL)
+        if (links.lost[index] != 0)
         {
             os_system_end_lost(task, links.lost[index], links.lost_status[index]);
         }
@@ -1810,5 +1811,5 @@ OsStatus os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
     {
         os_clock_rearm();
     }
-    return OS_STATUS_OK;
+    return 0;
 }

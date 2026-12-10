@@ -45,9 +45,9 @@ int run_program(uint8_t* wasm, uint32_t size)
 {
     OsTaskHandle task = NULL;
 
-    if (os_init(system_parts, WM_COUNT(system_parts)) != OS_STATUS_OK)
+    if (os_init(system_parts, WM_COUNT(system_parts)) != 0)
         return -1;
-    if (os_task_create(&task, wasm, size, NULL, "app", 0, OS_TASK_PRIORITY_NORMAL) != OS_STATUS_OK)
+    if (os_task_create(&task, wasm, size, NULL, "app", 0, OS_TASK_PRIORITY_NORMAL) != 0)
         return -1;
 
     while (os_task_get_state(task) != OS_TASK_DEAD)
@@ -157,12 +157,12 @@ it, flash or an SD card, arms the pins programs wait on as wake sources, and
 sleeps:
 
 ```c
-if (os_schedule() == OS_STATUS_NO_READY_TASKS && os_get_next_wakeup_ms() > 5000U)
+if (os_schedule() == -WM_EEMPTY && os_get_next_wakeup_ms() > 5000U)
 {
     uint32_t sleep_ms = os_get_next_wakeup_ms();   /* OS_WAIT_FOREVER: until a pin wakes it */
     HwGpioWake wake[8];
     uint32_t pins = hw_gpio_wake_pins(wake, 8U);   /* pins (your numbers) and the edges awaited */
-    if (os_system_save(flash_write, &cursor) == OS_STATUS_OK)
+    if (os_system_save(flash_write, &cursor) == 0)
     {
         board_arm_wake_pins(wake, pins < 8U ? pins : 8U);
         board_deep_sleep(sleep_ms);                 /* does not return: the board starts again */
@@ -179,14 +179,14 @@ clock, the page store, file systems, its ports and devices under the same
 names, host imports), but creates no task or object; it restores instead:
 
 ```c
-static OsStatus find_module(void* context, const char* task_name, const uint8_t** bytes, uint32_t* size)
+static int      find_module(void* context, const char* task_name, const uint8_t** bytes, uint32_t* size)
 {
     *bytes = app_wasm;          /* the module the host gave that task at first */
     *size = app_wasm_size;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-if (woke_from_sleep && os_system_restore(flash_read, &cursor, find_module, NULL, slept_ms) == OS_STATUS_OK)
+if (woke_from_sleep && os_system_restore(flash_read, &cursor, find_module, NULL, slept_ms) == 0)
 {
     /* Tasks and objects have the ids they had: os_task_find_by_id, os_queue_find_by_id... */
     if (woken_by_pin)
@@ -202,9 +202,9 @@ else
 sleep (an ESP32's RTC timer). Waits and timers go on from there: what fell
 due during the sleep is delivered at once.
 
-- **Saving** happens between slices. It returns `OS_STATUS_BUSY` while a
+- **Saving** happens between slices. It returns `-WM_EBUSY` while a
   transfer or page is on its way (save after the next slice) and
-  `OS_STATUS_UNSUPPORTED` while a program holds a display that loses its
+  `-WM_EUNSUPPORTED` while a program holds a display that loses its
   picture in the sleep; the last error says which. A loader's task is saved
   as any; restore into a kernel its loaders joined again first.
 - **Devices** are saved by their drivers and found again by name, so the

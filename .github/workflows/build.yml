@@ -47,7 +47,7 @@ jobs:
           static const WmPart* const parts[] = {&os_all_objects};
           int main(void)
           {
-              if (os_init(parts, WM_COUNT(parts)) != OS_STATUS_OK)
+              if (os_init(parts, WM_COUNT(parts)) != 0)
                   return 1;
               os_schedule();
               os_shutdown();

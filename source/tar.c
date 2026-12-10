@@ -143,13 +143,13 @@ static uint8_t os_tar_next(const OsFsTar* tar, uint32_t* offset, OsTarEntry* ent
     return 0U;
 }
 
-OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size)
+int os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size)
 {
     uint32_t offset = 0U;
 
     if (tar == NULL || image == NULL || size < OS_TAR_BLOCK || size % OS_TAR_BLOCK != 0U)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     while (offset + OS_TAR_BLOCK <= size)
@@ -164,23 +164,23 @@ OsStatus os_fs_tar_init(OsFsTar* tar, const uint8_t* image, uint32_t size)
         }
         if (!os_tar_checksum_ok(header))
         {
-            return OS_STATUS_INVALID_ARGUMENT;
+            return -WM_EINVAL;
         }
         entry_size = os_tar_octal(header + 124, 12U);
         end = (uint64_t)offset + OS_TAR_BLOCK + (entry_size + OS_TAR_BLOCK - 1U) / OS_TAR_BLOCK * OS_TAR_BLOCK;
         if (end > size)
         {
-            return OS_STATUS_INVALID_ARGUMENT;
+            return -WM_EINVAL;
         }
         offset = (uint32_t)end;
     }
 
     tar->image = image;
     tar->size = size;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-static OsStatus os_tar_stat(void* context, const char* path, OsFsStat* out_stat)
+static int os_tar_stat(void* context, const char* path, OsFsStat* out_stat)
 {
     const OsFsTar* tar = (const OsFsTar*)context;
     uint32_t path_length = (uint32_t)strlen(path);
@@ -192,7 +192,7 @@ static OsStatus os_tar_stat(void* context, const char* path, OsFsStat* out_stat)
     {
         out_stat->type = OS_FS_TYPE_DIRECTORY;
         out_stat->size = 0U;
-        return OS_STATUS_OK;
+        return 0;
     }
 
     while (os_tar_next(tar, &offset, &entry))
@@ -201,7 +201,7 @@ static OsStatus os_tar_stat(void* context, const char* path, OsFsStat* out_stat)
         {
             out_stat->type = entry.type;
             out_stat->size = entry.type == OS_FS_TYPE_FILE ? entry.size : 0U;
-            return OS_STATUS_OK;
+            return 0;
         }
         if (strncmp(entry.name, path, path_length) == 0 && entry.name[path_length] == '/')
         {
@@ -213,12 +213,12 @@ static OsStatus os_tar_stat(void* context, const char* path, OsFsStat* out_stat)
     {
         out_stat->type = OS_FS_TYPE_DIRECTORY;
         out_stat->size = 0U;
-        return OS_STATUS_OK;
+        return 0;
     }
-    return OS_STATUS_FILE_NOT_FOUND;
+    return -WM_ENOTFOUND;
 }
 
-static OsStatus os_tar_open(void* context, const char* path, void** out_handle)
+static int os_tar_open(void* context, const char* path, void** out_handle)
 {
     const OsFsTar* tar = (const OsFsTar*)context;
     uint32_t offset = 0U;
@@ -230,16 +230,16 @@ static OsStatus os_tar_open(void* context, const char* path, void** out_handle)
         {
             if (entry.type != OS_FS_TYPE_FILE)
             {
-                return OS_STATUS_IS_A_DIRECTORY;
+                return -WM_EISDIR;
             }
             *out_handle = (void*)entry.header;
-            return OS_STATUS_OK;
+            return 0;
         }
     }
-    return OS_STATUS_FILE_NOT_FOUND;
+    return -WM_ENOTFOUND;
 }
 
-static OsStatus os_tar_read(
+static int os_tar_read(
     void* context,
     void* handle,
     uint64_t offset,
@@ -255,7 +255,7 @@ static OsStatus os_tar_read(
     *out_read = 0U;
     if (offset >= size)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
     if ((uint64_t)length > size - offset)
     {
@@ -263,7 +263,7 @@ static OsStatus os_tar_read(
     }
     memcpy(buffer, header + OS_TAR_BLOCK + offset, length);
     *out_read = length;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 static const uint8_t* os_tar_map(void* context, void* handle, uint64_t* out_size)
@@ -278,7 +278,7 @@ static const uint8_t* os_tar_map(void* context, void* handle, uint64_t* out_size
  * Children of path in archive order. A child appears once even when it is
  * only implied by deeper entries or listed more than once.
  */
-static OsStatus os_tar_read_dir(void* context, const char* path, uint32_t index, OsFsDirEntry* out_entry)
+static int os_tar_read_dir(void* context, const char* path, uint32_t index, OsFsDirEntry* out_entry)
 {
     const OsFsTar* tar = (const OsFsTar*)context;
     uint32_t path_length = (uint32_t)strlen(path);
@@ -346,11 +346,11 @@ static OsStatus os_tar_read_dir(void* context, const char* path, uint32_t index,
             out_entry->type = (slash != NULL || entry.type == OS_FS_TYPE_DIRECTORY)
                 ? OS_FS_TYPE_DIRECTORY
                 : OS_FS_TYPE_FILE;
-            return OS_STATUS_OK;
+            return 0;
         }
         ++found;
     }
-    return OS_STATUS_END_OF_DIRECTORY;
+    return -WM_ENOTFOUND;
 }
 
 const OsFsDriver os_fs_tar_driver =
@@ -366,17 +366,17 @@ const OsFsDriver os_fs_tar_driver =
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
 /* An archive mounted at the part's path: its state made here, freed when it is unmounted. */
-static WmResult os_tar_attach(const WmPart* part)
+static int os_tar_attach(const WmPart* part)
 {
     const OsTar* own = (const OsTar*)part;
     OsFsTar* tar = (OsFsTar*)calloc(1U, sizeof(OsFsTar));
-    OsStatus status = OS_STATUS_OUT_OF_MEMORY;
+    int status = -WM_ENOMEM;
 
-    if (tar != NULL && (status = os_fs_tar_init(tar, own->image, own->size)) == OS_STATUS_OK)
+    if (tar != NULL && (status = os_fs_tar_init(tar, own->image, own->size)) == 0)
     {
         status = os_fs_mount(own->path, &os_fs_tar_driver, tar);
     }
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         free(tar);
     }

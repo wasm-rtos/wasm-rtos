@@ -215,7 +215,7 @@ static uint32_t os_compress_store_chain(OsCompressState* state, const uint8_t* d
     return first;
 }
 
-static OsStatus os_compress_write(void* context, uint32_t slot, const void* frame)
+static int os_compress_write(void* context, uint32_t slot, const void* frame)
 {
     OsCompressState* state = (OsCompressState*)context;
     const uint32_t* words_in = (const uint32_t*)frame;
@@ -226,7 +226,7 @@ static OsStatus os_compress_write(void* context, uint32_t slot, const void* fram
     int same = 1;
     if (slot >= state->chunks)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     os_compress_drop(state, slot);
     first_word = words_in[0];
@@ -245,20 +245,20 @@ static OsStatus os_compress_write(void* context, uint32_t slot, const void* fram
         size = os_wk_compress(words_in, words, state->scratch, state->frame / 4U * 3U);
         if (size == 0U)
         {
-            return OS_STATUS_BUFFER_TOO_SMALL;
+            return -WM_ETOOLONG;
         }
         chain = os_compress_store_chain(state, state->scratch, size);
     }
     if (chain == OS_COMPRESS_NONE)
     {
-        return OS_STATUS_BUFFER_TOO_SMALL;
+        return -WM_ETOOLONG;
     }
     state->slots[slot].first = (uint16_t)chain;
     state->slots[slot].size = (uint16_t)size;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-static OsStatus os_compress_read(void* context, uint32_t slot, void* frame)
+static int os_compress_read(void* context, uint32_t slot, void* frame)
 {
     OsCompressState* state = (OsCompressState*)context;
     const OsCompressSlot* entry;
@@ -266,7 +266,7 @@ static OsStatus os_compress_read(void* context, uint32_t slot, void* frame)
     uint32_t at = 0U;
     if (slot >= state->chunks || state->slots[slot].size == 0U)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     entry = &state->slots[slot];
     if (entry->size == OS_COMPRESS_SAME)
@@ -277,7 +277,7 @@ static OsStatus os_compress_read(void* context, uint32_t slot, void* frame)
         {
             ((uint32_t*)frame)[i] = word;
         }
-        return OS_STATUS_OK;
+        return 0;
     }
     /* The chain in a row first, as the decoder reads one stream. */
     for (chunk = entry->first; chunk != OS_COMPRESS_NONE && at < entry->size; chunk = state->next[chunk])
@@ -289,10 +289,10 @@ static OsStatus os_compress_read(void* context, uint32_t slot, void* frame)
     /* The decoder may read a few bytes past the last it needs. */
     memset(state->scratch + at, 0, 8U);
     os_wk_decompress(state->scratch, state->frame / 4U, (uint32_t*)frame);
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes)
+int os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes)
 {
     OsCompressState* state = (OsCompressState*)region;
     uint32_t frame = wm_frame_size();
@@ -302,7 +302,7 @@ OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t
     uint8_t* at;
     if (out_store == NULL || region == NULL || ((uintptr_t)region & 3U) != 0U || frame == 0U || bytes < fixed + per_chunk)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     chunks = (bytes - fixed) / per_chunk;
     if (chunks > OS_COMPRESS_NONE - 1U)
@@ -335,7 +335,7 @@ OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t
     out_store->write = os_compress_write;
     out_store->read = os_compress_read;
     out_store->drop = os_compress_drop;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
@@ -343,11 +343,11 @@ OsStatus os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t
 /* The store the region makes, kept here: a part in flash cannot hold it. */
 static OsPageStore g_compressed_store;
 
-static WmResult os_compressed_store_attach(const WmPart* part)
+static int os_compressed_store_attach(const WmPart* part)
 {
     const OsCompressedStore* own = (const OsCompressedStore*)part;
-    OsStatus status = os_page_store_compressed(&g_compressed_store, own->region, own->bytes);
-    return os_part_result(status != OS_STATUS_OK ? status : os_page_store_add(&g_compressed_store, own->priority));
+    int status = os_page_store_compressed(&g_compressed_store, own->region, own->bytes);
+    return os_part_result(status != 0 ? status : os_page_store_add(&g_compressed_store, own->priority));
 }
 
 const WmPartKind os_compressed_store = {"compressed page store", os_compressed_store_attach, NULL};

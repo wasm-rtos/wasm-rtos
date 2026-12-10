@@ -1,0 +1,45 @@
+/*
+ * Why the kernel failed (wasm-rtos-vm decision 37): one line per reason,
+ * its name, the code a call fails with (wm.h, WM_E...) and its text. The
+ * kernel's reasons are 0x2000 on; the engine's and the devices' are their
+ * own. Included where a list is made of them: the names (os.h), the texts
+ * (error.c).
+ */
+
+WM_REASON(NOT_IN_BUILD, EUNSUPPORTED, "unsupported: not in this build, or needs a part before it")
+WM_REASON(TAKEN, EINVAL, "invalid: taken already")
+WM_REASON(BUILD_LIMIT, ENOMEM, "exhaustion: more than this build has room for")
+WM_REASON(PART_REFUSED, EINVAL, "invalid: a part the kernel cannot take")
+WM_REASON(ONLY_FUNCTIONS, EUNLINKABLE, "unlinkable: programs import only functions")
+WM_REASON(LOADER_MADE_NO_INSTANCE, EUNLINKABLE, "unlinkable: the loader made no instance")
+WM_REASON(NO_ENTRY_POINT, EBADPROGRAM, "no entry point: export _start, app_main or main")
+WM_REASON(FUNCTION_LOOKUP, EINVAL, "function lookup failed")
+WM_REASON(ENTRY_ARGUMENTS_NO_MEMORY, ENOMEM, "entry argument allocation failed")
+WM_REASON(STATE_NOT_READ, EIO, "cannot read its state")
+WM_REASON(MISSING_IMPORT, EUNLINKABLE, "missing import")
+WM_REASON(ENTRY_ARGUMENT_TYPE, EUNSUPPORTED, "unsupported: unsupported entry argument type")
+WM_REASON(ENTRY_RETURN_TYPE, EBADPROGRAM, "invalid: unsupported entry return type")
+WM_REASON(WAITS_FOR_UNSAVED_DEVICE, EUNSUPPORTED, "unsupported: it waits for a device that cannot be saved")
+WM_REASON(HOLDS_UNSAVED_DEVICE, EUNSUPPORTED, "unsupported: it holds a device whose driver cannot save it")
+WM_REASON(PAGE_STORE_FULL, ENOMEM, "exhaustion: the page store has no free slot")
+WM_REASON(PAGE_STORE_FAILED, ENOMEM, "exhaustion: the page store could not move a frame")
+WM_REASON(PAGE_READ_FAILED, EIO, "page store: a frame could not be read")
+WM_REASON(PAGE_STORE_GONE, EIO, "page store gone")
+WM_REASON(RUNTIME_NOT_RECREATED, EIO, "cannot recreate the runtime")
+WM_REASON(CODE_STORE_FAILED, ENOMEM, "exhaustion: the code store could not be written")
+WM_REASON(PROCESS_LIMIT, ELIMIT, "process limit reached")
+WM_REASON(ON_ITS_WAY, EBUSY, "a transfer or page is on its way: try after the next slice")
+WM_REASON(STREAM_MISMATCH, EMISMATCH, "the stream does not fit this system")
+WM_REASON(APP_SECTION, EBADPROGRAM, "malformed wasm-rtos.app section")
+WM_REASON(ABI_VERSION, EUNSUPPORTED, "program needs another ABI version")
+WM_REASON(ENTRY_ARGUMENT_COUNT, EINVAL, "entry argument count mismatch")
+WM_REASON(ENTRY_ARGUMENT_MISMATCH, EINVAL, "entry argument type mismatch")
+WM_REASON(DEVICE_GONE, ENOTFOUND, "a device it held is gone")
+WM_REASON(MODULE_NOT_FOUND, ENOTFOUND, "its module was not found")
+WM_REASON(PROGRAM_FILE_GONE, ENOTFOUND, "its program file is gone")
+WM_REASON(MODULE_OUT_OF_MEMORY, ENOMEM, "out of memory for its module")
+WM_REASON(PROGRAM_UNLOADABLE, EBADPROGRAM, "its program cannot be loaded")
+WM_REASON(MODULE_CHANGED, EMISMATCH, "its module changed")
+WM_REASON(FILE_GONE, ENOTFOUND, "a file it had open is gone")
+WM_REASON(FILE_CHANGED, EMISMATCH, "a file it had open changed")
+WM_REASON(FILE_CANNOT_OPEN, EIO, "a file it had open cannot be opened")
