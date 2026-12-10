@@ -35,13 +35,13 @@ OsProgram* os_program_find(const uint8_t* bytes, uint32_t size)
     return NULL;
 }
 
-static OsStatus os_program_add(OsProgram* fields, OsProgram** out_program)
+static int os_program_add(OsProgram* fields, OsProgram** out_program)
 {
     OsProgram* program = (OsProgram*)malloc(sizeof(OsProgram));
 
     if (program == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     *program = *fields;
     program->references = 1U;
@@ -49,59 +49,59 @@ static OsStatus os_program_add(OsProgram* fields, OsProgram** out_program)
     program->next = g_programs;
     g_programs = program;
     *out_program = program;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_program_adopt(uint8_t* owned_bytes, uint32_t size, OsProgram** out_program)
+int os_program_adopt(uint8_t* owned_bytes, uint32_t size, OsProgram** out_program)
 {
     OsProgram fields;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     *out_program = os_program_find(owned_bytes, size);
     if (*out_program != NULL)
     {
         free(owned_bytes);
-        return OS_STATUS_OK;
+        return 0;
     }
     memset(&fields, 0, sizeof(fields));
     fields.bytes = owned_bytes;
     fields.size = size;
     fields.owned_bytes = owned_bytes;
     status = os_program_add(&fields, out_program);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         free(owned_bytes);
     }
     return status;
 }
 
-OsStatus os_program_from_bytes(const uint8_t* bytes, uint32_t size, OsProgram** out_program)
+int os_program_from_bytes(const uint8_t* bytes, uint32_t size, OsProgram** out_program)
 {
     uint8_t* copy = NULL;
 
     *out_program = os_program_find(bytes, size);
     if (*out_program != NULL)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
     copy = (uint8_t*)malloc(size);
     if (copy == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     memcpy(copy, bytes, size);
     return os_program_adopt(copy, size, out_program);
 }
 
-OsStatus os_program_from_path(const char* path, OsProgram** out_program)
+int os_program_from_path(const char* path, OsProgram** out_program)
 {
     OsProgram fields;
     OsProgram* program = NULL;
     OsFsStat stat;
-    OsStatus status = os_fs_stat(path, &stat);
+    int status = os_fs_stat(path, &stat);
 
     *out_program = NULL;
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -111,19 +111,19 @@ OsStatus os_program_from_path(const char* path, OsProgram** out_program)
         if (program->size == stat.size && os_fs_file_matches(path, program->bytes, program->size))
         {
             *out_program = os_program_retain(program);
-            return OS_STATUS_OK;
+            return 0;
         }
     }
     memset(&fields, 0, sizeof(fields));
     status = os_fs_image_open(path, &fields.file);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     fields.bytes = fields.file.bytes;
     fields.size = fields.file.size;
     status = os_program_add(&fields, out_program);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         os_fs_image_close(&fields.file);
     }
@@ -164,15 +164,15 @@ static void os_program_module_unused(void* context, WmModule* module)
     program->module = NULL;
 }
 
-WmResult os_program_module_take(OsProgram* program, WmModule** out_module)
+int os_program_module_take(OsProgram* program, WmModule** out_module)
 {
-    WmResult result = NULL;
+    int result = 0;
 
     if (program->module == NULL)
     {
         /* The engine's, shared by the stores of its processes and charged to none of them. */
         result = wm_module_load(&program->module, NULL, program->bytes, program->size);
-        if (result != NULL)
+        if (result != 0)
         {
             program->module = NULL;
             return result;
@@ -180,7 +180,7 @@ WmResult os_program_module_take(OsProgram* program, WmModule** out_module)
         wm_module_on_unused(program->module, os_program_module_unused, program);
     }
     *out_module = program->module;
-    return NULL;
+    return 0;
 }
 
 OsProgram* os_programs(void)

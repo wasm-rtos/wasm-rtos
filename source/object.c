@@ -153,20 +153,20 @@ uint8_t os_object_name_matches(const char* object_name, const char* name, uint32
            memcmp(object_name, name, name_length) == 0;
 }
 
-OsStatus os_object_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t name_length)
+int os_object_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t name_length)
 {
     OsObject* object = os_object_get(type, id);
 
     if (object == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     if (name_length > 0U)
     {
         char* copy = (char*)malloc((size_t)name_length + 1U);
         if (copy == NULL)
         {
-            return OS_STATUS_OUT_OF_MEMORY;
+            return -WM_ENOMEM;
         }
         memcpy(copy, name, name_length);
         copy[name_length] = '\0';
@@ -175,7 +175,7 @@ OsStatus os_object_adopt(OsObjectType type, uint32_t id, const char* name, uint3
     }
     object->guest_owned = 1U;
     object->guest_refs = 1U;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 uint32_t os_object_find_by_name(OsObjectType type, const char* name, uint32_t name_length)
@@ -222,7 +222,7 @@ void os_object_release(OsObjectType type, uint32_t id)
     OS_KIND(type)->remove(object);
 }
 
-OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name)
+int os_object_set_name(OsObjectType type, uint32_t id, const char* name)
 {
     OsObject* object = os_object_get(type, id);
     size_t length = name != NULL ? strlen(name) : 0U;
@@ -230,32 +230,32 @@ OsStatus os_object_set_name(OsObjectType type, uint32_t id, const char* name)
 
     if (object == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     if (length > 0U)
     {
         if (os_object_find_by_name(type, name, (uint32_t)length) != 0U)
         {
-            return OS_STATUS_BUSY;
+            return -WM_EBUSY;
         }
         copy = (char*)malloc(length + 1U);
         if (copy == NULL)
         {
-            return OS_STATUS_OUT_OF_MEMORY;
+            return -WM_ENOMEM;
         }
         memcpy(copy, name, length + 1U);
     }
     free(object->name);
     object->name = copy;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
 /* os_queues, os_mutexes, …: the part is the kind of object's own part kind, its first field. */
-WmResult os_objects_attach(const WmPart* part)
+int os_objects_attach(const WmPart* part)
 {
     os_kind_add((const OsObjectKind*)*part);
-    return NULL;
+    return 0;
 }
 

@@ -76,7 +76,7 @@ static const char* os_process_name_from_argv(char** argv, uint32_t argc)
 
 /* Takes the reference to program and ownership of argv on every path. */
 /* Takes program, argv and path (the one it was started by, or NULL), whatever it returns. */
-static OsStatus os_task_spawn_owned(
+static int os_task_spawn_owned(
     OsTaskHandle* out_task,
     OsProgram* program,
     char** argv,
@@ -89,15 +89,15 @@ static OsStatus os_task_spawn_owned(
     OsTaskHandle parent = g_os.current_task;
     OsTaskHandle task = NULL;
     OsProcess* process = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (os_process_count() >= OS_MAX_SPAWNED_TASKS)
     {
         os_program_release(program);
         free(argv);
         free(path);
-        os_set_last_error(parent, "spawn", "process limit reached", OS_STATUS_LIMIT_REACHED);
-        return OS_STATUS_LIMIT_REACHED;
+        os_set_last_error(parent, "spawn", OS_FAIL(PROCESS_LIMIT), -WM_ELIMIT);
+        return -WM_ELIMIT;
     }
     process = (OsProcess*)calloc(1U, sizeof(*process));
     if (process == NULL)
@@ -105,7 +105,7 @@ static OsStatus os_task_spawn_owned(
         os_program_release(program);
         free(argv);
         free(path);
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     process->program = program;
     process->argv = argv;
@@ -134,17 +134,17 @@ static OsStatus os_task_spawn_owned(
         priority,
         process
     );
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
 
     *out_task = task;
     os_preempt_for_higher_priority_ready_task();
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_spawn(
+int os_task_spawn(
     OsTaskHandle* out_task,
     const uint8_t* wasm_bytes,
     uint32_t wasm_size,
@@ -157,23 +157,23 @@ OsStatus os_task_spawn(
     OsProgram* program = NULL;
     char** argv_copy = NULL;
     uint32_t index = 0U;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (g_os.proc == NULL)
     {
-        return OS_STATUS_UNSUPPORTED;
+        return -WM_EUNSUPPORTED;
     }
     if (out_task == NULL || wasm_bytes == NULL || wasm_size == 0U ||
         (argc > 0U && argv == NULL) || argc > OS_PROC_MAX_ARGS)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     for (index = 0U; index < argc; ++index)
     {
         if (argv[index] == NULL)
         {
-            return OS_STATUS_INVALID_ARGUMENT;
+            return -WM_EINVAL;
         }
     }
 
@@ -183,20 +183,20 @@ OsStatus os_task_spawn(
         argv_copy = os_pack_argv(argv, argc);
         if (argv_copy == NULL)
         {
-            return OS_STATUS_OUT_OF_MEMORY;
+            return -WM_ENOMEM;
         }
     }
 
     /* The bytes are copied only when no loaded program has them. */
     status = os_program_from_bytes(wasm_bytes, wasm_size, &program);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         free(argv_copy);
         return status;
     }
     return os_task_spawn_owned(out_task, program, argv_copy, argc, NULL, priority, stack_size);
 }
-OsStatus os_task_spawn_path(
+int os_task_spawn_path(
     OsTaskHandle* out_task,
     const char* path,
     const char* const* argv,
@@ -209,28 +209,28 @@ OsStatus os_task_spawn_path(
     char** argv_copy = NULL;
     char* path_copy = NULL;
     uint32_t index = 0U;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (g_os.proc == NULL)
     {
-        return OS_STATUS_UNSUPPORTED;
+        return -WM_EUNSUPPORTED;
     }
     if (out_task == NULL || path == NULL || path[0] == '\0' ||
         (argc > 0U && argv == NULL) || argc > OS_PROC_MAX_ARGS)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     /* Files are there once a file system is mounted (decision 20). */
     if (g_os.fs == NULL)
     {
-        return OS_STATUS_UNSUPPORTED;
+        return -WM_EUNSUPPORTED;
     }
 
     for (index = 0U; index < argc; ++index)
     {
         if (argv[index] == NULL)
         {
-            return OS_STATUS_INVALID_ARGUMENT;
+            return -WM_EINVAL;
         }
     }
 
@@ -239,20 +239,20 @@ OsStatus os_task_spawn_path(
     argv_copy = argc > 0U ? os_pack_argv(argv, argc) : os_pack_argv(&path, 1U);
     if (argv_copy == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
 
     path_copy = (char*)malloc(strlen(path) + 1U);
     if (path_copy == NULL)
     {
         free(argv_copy);
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     memcpy(path_copy, path, strlen(path) + 1U);
 
     /* A file of the same contents as a loaded program is that program; it is read whole only if new. */
     status = g_os.fs->program_from_path(path, &program);
-    if (status == OS_STATUS_OK)
+    if (status == 0)
     {
         return os_task_spawn_owned(out_task, program, argv_copy, argc > 0U ? argc : 1U, path_copy, priority,
                                    stack_size);
@@ -272,17 +272,17 @@ uint32_t os_task_get_parent_id(OsTaskHandle task)
     return task->process->parent_id;
 }
 
-static OsStatus os_process_exit_status(OsTaskHandle task)
+static int os_process_exit_status(OsTaskHandle task)
 {
     if (task->exit_reason == OS_TASK_EXIT_WASM_ERROR)
     {
-        return OS_STATUS_WASM_ERROR;
+        return -WM_EBADPROGRAM;
     }
     if (task->exit_reason == OS_TASK_EXIT_DELETED)
     {
-        return OS_STATUS_ABORTED;
+        return -WM_EABORTED;
     }
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /*
@@ -339,7 +339,7 @@ static void os_process_on_task_dead(OsTaskHandle task)
         process->reap_pending = process->auto_reap;
         if (parent->wait_return_kind == OS_WAIT_RETURN_ABI)
         {
-            os_complete_task_wait(parent, OS_STATUS_OK,
+            os_complete_task_wait(parent, 0,
                                   (uint32_t)os_abi_child_result(task->exit_reason, task->exit_code));
         }
         else
@@ -391,48 +391,48 @@ uint8_t os_child_is_mine(uint32_t child_id)
            !child->process->exit_collected;
 }
 
-OsStatus os_child_wait(uint32_t child_id, uint32_t timeout_ms, int32_t* out_result)
+int os_child_wait(uint32_t child_id, uint32_t timeout_ms, int32_t* out_result)
 {
     OsTaskHandle task = g_os.current_task;
     OsTaskHandle child = os_task_find_by_id(child_id);
 
     if (!os_child_is_mine(child_id) || out_result == NULL)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
     if (child->state == OS_TASK_DEAD)
     {
         *out_result = os_abi_child_result(child->exit_reason, child->exit_code);
         child->process->exit_collected = 1U;
         child->process->reap_pending = child->process->auto_reap;
-        return OS_STATUS_OK;
+        return 0;
     }
     if (timeout_ms == 0U)
     {
-        return OS_STATUS_TIMEOUT;
+        return -WM_ETIMEOUT;
     }
     task->wait_child_id = child->id;
     task->wait_return_kind = OS_WAIT_RETURN_VALUE;
     return os_begin_task_wait(task, OS_TASK_WAIT_CHILD, timeout_ms);
 }
 
-OsStatus os_child_kill(uint32_t child_id)
+int os_child_kill(uint32_t child_id)
 {
     OsTaskHandle child = os_task_find_by_id(child_id);
 
     if (!os_child_is_mine(child_id))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
     if (child->state == OS_TASK_DEAD)
     {
-        return OS_STATUS_TASK_DEAD;
+        return -WM_EDEAD;
     }
     /* Keep the dead child until the parent collects it with wait. */
     os_record_task_exit(child, OS_TASK_EXIT_DELETED, 0U);
     os_set_task_dead(child);
     os_recalculate_task_counters();
-    return OS_STATUS_OK;
+    return 0;
 }
 
 uint32_t os_current_parent_id(void)
@@ -443,11 +443,11 @@ uint32_t os_current_parent_id(void)
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static WmResult os_processes_attach(const WmPart* part)
+static int os_processes_attach(const WmPart* part)
 {
     (void)part;
     os_processes_add();
-    return NULL;
+    return 0;
 }
 
 static const WmPartKind os_processes_kind = {"processes", os_processes_attach, NULL};

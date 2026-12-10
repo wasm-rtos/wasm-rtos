@@ -3,7 +3,7 @@
 
 static void os_complete_notification_wait(OsTaskHandle task);
 
-OsStatus os_task_notify(
+int os_task_notify(
     OsTaskHandle task,
     uint32_t value,
     OsNotifyAction action
@@ -11,23 +11,23 @@ OsStatus os_task_notify(
 {
     if (task == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (os_task_is_dead(task))
     {
-        return OS_STATUS_TASK_DEAD;
+        return -WM_EDEAD;
     }
 
     if (action == OS_NOTIFY_SET_VALUE_WITHOUT_OVERWRITE &&
         task->notification_pending)
     {
-        return OS_STATUS_BUSY;
+        return -WM_EBUSY;
     }
 
     switch (action)
@@ -49,7 +49,7 @@ OsStatus os_task_notify(
             break;
 
         default:
-            return OS_STATUS_INVALID_ARGUMENT;
+            return -WM_EINVAL;
     }
 
     task->notification_pending = 1U;
@@ -57,25 +57,25 @@ OsStatus os_task_notify(
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
     os_clock_rearm();
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_notify_wait(
+int os_task_notify_wait(
     uint32_t clear_on_entry,
     uint32_t clear_on_exit,
     uint32_t timeout_ms
 )
 {
     OsTaskHandle task = g_os.current_task;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (task == NULL || task->state != OS_TASK_RUNNING)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -83,10 +83,10 @@ OsStatus os_task_notify_wait(
     if (task->notification_pending)
     {
         task->last_wait_value = task->notification_value;
-        task->last_wait_status = OS_STATUS_OK;
+        task->last_wait_status = 0;
         task->notification_value &= ~clear_on_exit;
         task->notification_pending = 0U;
-        return OS_STATUS_OK;
+        return 0;
     }
 
     task->notification_value &= ~clear_on_entry;
@@ -94,36 +94,36 @@ OsStatus os_task_notify_wait(
     if (timeout_ms == 0U)
     {
         task->last_wait_value = 0U;
-        task->last_wait_status = OS_STATUS_TIMEOUT;
-        return OS_STATUS_TIMEOUT;
+        task->last_wait_status = -WM_ETIMEOUT;
+        return -WM_ETIMEOUT;
     }
 
     task->notification_clear_on_exit = clear_on_exit;
     task->wait_return_kind = OS_WAIT_RETURN_STATUS;
     status = os_begin_task_wait(task, OS_TASK_WAIT_NOTIFICATION, timeout_ms);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_notify_take(
+int os_task_notify_take(
     uint8_t clear_count_on_exit,
     uint32_t timeout_ms
 )
 {
     OsTaskHandle task = g_os.current_task;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (task == NULL || task->state != OS_TASK_RUNNING)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -131,7 +131,7 @@ OsStatus os_task_notify_take(
     if (task->notification_value > 0U)
     {
         task->last_wait_value = task->notification_value;
-        task->last_wait_status = OS_STATUS_OK;
+        task->last_wait_status = 0;
         if (clear_count_on_exit)
         {
             task->notification_value = 0U;
@@ -141,25 +141,25 @@ OsStatus os_task_notify_take(
             --task->notification_value;
         }
         task->notification_pending = 0U;
-        return OS_STATUS_OK;
+        return 0;
     }
 
     if (timeout_ms == 0U)
     {
         task->last_wait_value = 0U;
-        task->last_wait_status = OS_STATUS_TIMEOUT;
-        return OS_STATUS_TIMEOUT;
+        task->last_wait_status = -WM_ETIMEOUT;
+        return -WM_ETIMEOUT;
     }
 
     task->notification_take_clear_count = clear_count_on_exit ? 1U : 0U;
     task->wait_return_kind = OS_WAIT_RETURN_VALUE;
     status = os_begin_task_wait(task, OS_TASK_WAIT_NOTIFICATION_TAKE, timeout_ms);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
 uint32_t os_task_get_notification_value(OsTaskHandle task)
@@ -197,7 +197,7 @@ static void os_complete_notification_wait(OsTaskHandle task)
         value = task->notification_value;
         task->notification_value &= ~task->notification_clear_on_exit;
         task->notification_pending = 0U;
-        os_complete_task_wait(task, OS_STATUS_OK, value);
+        os_complete_task_wait(task, 0, value);
     }
     else if (task->wait_type == OS_TASK_WAIT_NOTIFICATION_TAKE &&
              task->notification_value > 0U)
@@ -212,6 +212,6 @@ static void os_complete_notification_wait(OsTaskHandle task)
             --task->notification_value;
         }
         task->notification_pending = 0U;
-        os_complete_task_wait(task, OS_STATUS_OK, value);
+        os_complete_task_wait(task, 0, value);
     }
 }

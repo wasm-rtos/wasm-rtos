@@ -12,7 +12,6 @@
 
 
 /* WASI proc_exit ends a program with this trap. */
-const char os_exit_trap[] = "trap: exit";
 
 int os_name_is(const char* text, uint32_t length, const char* name)
 {
@@ -40,21 +39,21 @@ uint32_t os_guest_args(const char* const** out_argv)
     return 1U;
 }
 
-WmResult os_guest_exit(uint32_t code)
+int os_guest_exit(uint32_t code)
 {
     if (g_os.current_task != NULL)
     {
         g_os.current_task->wasi_exit_code = code;
     }
-    return os_exit_trap;
+    return wm_fail(WM_ETRAPPED, WM_REASON_EXIT);
 }
 
 /* The kernel's own interfaces, and the devices' through them: asked before any of the host's tables. */
 static const WmStoreLimit g_os_store_limit = {&wm_store_limit, os_store_growing};
 
-OsStatus os_init(const WmPart* const* parts, uint32_t count)
+int os_init(const WmPart* const* parts, uint32_t count)
 {
-    WmResult result = NULL;
+    int result = 0;
 
     os_shutdown();
 
@@ -67,14 +66,14 @@ OsStatus os_init(const WmPart* const* parts, uint32_t count)
     g_os.initialized = 1U;
     os_clear_last_error();
     /* The host's list first (an allocator in it must come before anything is made), then the kernel's own. */
-    if ((result = wm_parts_attach(parts, count)) != NULL || (result = wm_part_attach(&os_abi_imports.part)) != NULL ||
-        (result = wm_part_attach(&g_os_store_limit.part)) != NULL)
+    if ((result = wm_parts_attach(parts, count)) != 0 || (result = wm_part_attach(&os_abi_imports.part)) != 0 ||
+        (result = wm_part_attach(&g_os_store_limit.part)) != 0)
     {
         os_shutdown();
-        os_set_last_error(NULL, "part", result, OS_STATUS_INVALID_ARGUMENT);
-        return OS_STATUS_INVALID_ARGUMENT;
+        os_set_last_error(NULL, "part", result, -WM_EINVAL);
+        return -WM_EINVAL;
     }
-    return OS_STATUS_OK;
+    return 0;
 }
 
 void os_shutdown(void)
@@ -124,35 +123,34 @@ void os_shutdown(void)
     g_output_port = &os_no_output_port;
 }
 
-const char os_not_mine[] = "not this loader's program";
 
-OsStatus os_loader_add(const OsLoader* loader)
+int os_loader_add(const OsLoader* loader)
 {
     if (loader == NULL || loader->build == NULL || loader->free == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     if (!g_os.initialized)
     {
-        OsStatus status = os_init(NULL, 0U);
-        if (status != OS_STATUS_OK)
+        int status = os_init(NULL, 0U);
+        if (status != 0)
         {
             return status;
         }
     }
     if (g_os.loader_count >= OS_MAX_LOADERS)
     {
-        return OS_STATUS_LIMIT_REACHED;
+        return -WM_ELIMIT;
     }
     g_os.loaders[g_os.loader_count++] = loader;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /*
  * The kernel's functions, for a loader's modules: other kinds of imports are the loader's. A call the kernel
  * does not have takes the type of the importing module's import, a library's as a program's.
  */
-WmResult os_loader_host_import(
+int os_loader_host_import(
     void* context,
     const WmModule* importing,
     const char* module,
@@ -192,19 +190,19 @@ static void os_wasi_yield(void* context, WmRuntime* runtime)
     (void)os_task_yield();
 }
 
-OsStatus os_output_port_set(const OsOutputPort* port)
+int os_output_port_set(const OsOutputPort* port)
 {
     if (port == NULL)
     {
         g_output_port = &os_no_output_port;
-        return OS_STATUS_OK;
+        return 0;
     }
     if (port->write == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     g_output_port = port;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 void os_output_write(uint32_t fd, const void* data, uint32_t size)
@@ -246,7 +244,7 @@ static uint32_t os_wasi_args(void* context, WmRuntime* runtime, const char* cons
     return os_guest_args(out_argv);
 }
 
-static WmResult os_wasi_exit(void* context, WmRuntime* runtime, uint32_t code)
+static int os_wasi_exit(void* context, WmRuntime* runtime, uint32_t code)
 {
     (void)context;
     (void)runtime;
@@ -263,7 +261,7 @@ static const WmWasiHost g_os_wasi_host =
  * interpreter's, shared by every task and charged to none; asked last
  * (absent), ENOSYS for any other WASI call.
  */
-static WmResult os_wasi_find(const WmModule* program, const char* module, uint32_t module_length,
+static int os_wasi_find(const WmModule* program, const char* module, uint32_t module_length,
                              const char* name, uint32_t name_length, int absent, WmFunc** out)
 {
     if (absent)
@@ -272,8 +270,8 @@ static WmResult os_wasi_find(const WmModule* program, const char* module, uint32
     }
     if (g_os.fs != NULL)
     {
-        WmResult result = g_os.fs->resolve_wasi(module, module_length, name, name_length, out);
-        if (result != NULL || *out != NULL)
+        int result = g_os.fs->resolve_wasi(module, module_length, name, name_length, out);
+        if (result != 0 || *out != 0)
         {
             return result;
         }
@@ -283,7 +281,7 @@ static WmResult os_wasi_find(const WmModule* program, const char* module, uint32
 
 const WmHostImports os_wasi = {&wm_host_imports, NULL, NULL, 0U, os_wasi_find};
 
-WmResult os_resolve_import(
+int os_resolve_import(
     void* context,
     const char* module,
     uint32_t module_length,
@@ -294,20 +292,20 @@ WmResult os_resolve_import(
 )
 {
     OsImportLink* link = (OsImportLink*)context;
-    WmResult result = NULL;
+    int result = 0;
 
     out->kind = kind;
     out->as.func = NULL;
     if (kind != WM_EXTERN_FUNC)
     {
-        return "unlinkable: programs import only functions";
+        return OS_FAIL(ONLY_FUNCTIONS);
     }
     result = wm_host_import_find(link->program, module, module_length, name, name_length, &out->as.func);
     if (g_os.profile != NULL && out->as.func != NULL)
     {
         g_os.profile->imported(module, module_length, name, name_length, out->as.func);
     }
-    if (result == NULL && out->as.func == NULL && link->missing++ == 0U)
+    if (result == 0 && out->as.func == 0 && link->missing++ == 0U)
     {
         link->module = module;
         link->module_length = module_length;
@@ -319,18 +317,18 @@ WmResult os_resolve_import(
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static WmResult os_output_attach(const WmPart* part)
+static int os_output_attach(const WmPart* part)
 {
     return os_part_result(os_output_port_set((const OsOutputPort*)part));
 }
 
-static WmResult os_output_detach(const WmPart* part)
+static int os_output_detach(const WmPart* part)
 {
     (void)part;
     return os_part_result(os_output_port_set(NULL));
 }
 
-static WmResult os_loader_attach(const WmPart* part)
+static int os_loader_attach(const WmPart* part)
 {
     return os_part_result(os_loader_add((const OsLoader*)part));
 }

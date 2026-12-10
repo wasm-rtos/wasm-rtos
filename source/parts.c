@@ -5,7 +5,7 @@
 #include "os_kernel.h"
 
 /* Every kind of object for programs: queues, mutexes, semaphores, event groups, timers. */
-static WmResult os_all_objects_attach(const WmPart* part)
+static int os_all_objects_attach(const WmPart* part)
 {
     (void)part;
     os_kind_add(&os_queue_kind);
@@ -13,7 +13,7 @@ static WmResult os_all_objects_attach(const WmPart* part)
     os_kind_add(&os_semaphore_kind);
     os_kind_add(&os_event_group_kind);
     os_kind_add(&os_timer_kind);
-    return NULL;
+    return 0;
 }
 
 static const WmPartKind os_all_objects_kind = {"all kernel objects", os_all_objects_attach, NULL};

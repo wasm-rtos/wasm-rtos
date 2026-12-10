@@ -5,7 +5,7 @@
  */
 #include "os_kernel.h"
 
-static OsStatus os_task_memory(OsTaskHandle task, WmMemory** out_memory);
+static int os_task_memory(OsTaskHandle task, WmMemory** out_memory);
 static uint32_t os_task_linear_memory_size(OsTaskHandle task);
 static uint32_t os_task_resident_memory_size(OsTaskHandle task);
 
@@ -22,30 +22,30 @@ int os_store_growing(void* host, WmStore* store, uint8_t kind, size_t bytes)
     return task == NULL || task->memory_limit == 0U || task->swapped || bytes <= task->memory_limit;
 }
 
-OsStatus os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes)
+int os_task_set_memory_limit(OsTaskHandle task, uint32_t bytes)
 {
     if (task == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
     /* Asked by the interpreter before the task's memory or a table grows (os_store_growing). */
     task->memory_limit = bytes;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage)
+int os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage)
 {
     if (task == NULL || out_usage == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     memset(out_usage, 0, sizeof(*out_usage));
@@ -89,20 +89,20 @@ OsStatus os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usag
         (out_usage->interpreter_bytes != 0U
             ? out_usage->interpreter_bytes
             : out_usage->stack_bytes + out_usage->resident_memory_bytes + out_usage->code_bytes);
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /* The status for what the interpreter said about a memory access. */
-static OsStatus os_memory_status(WmResult result)
+static int os_memory_status(int result)
 {
-    if (result == NULL)
+    if (result == 0)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
-    return strncmp(result, "exhaustion", 10U) == 0 ? OS_STATUS_OUT_OF_MEMORY : OS_STATUS_OUT_OF_BOUNDS;
+    return result == -WM_ENOMEM ? -WM_ENOMEM : -WM_EFAULT;
 }
 
-OsStatus os_task_read_memory(
+int os_task_read_memory(
     OsTaskHandle task,
     uint32_t wasm_address,
     uint8_t* out_buffer,
@@ -110,26 +110,26 @@ OsStatus os_task_read_memory(
 )
 {
     WmMemory* memory = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (byte_count > 0U && out_buffer == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     status = os_task_memory(task, &memory);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     if (memory == NULL)
     {
-        return byte_count == 0U && wasm_address == 0U ? OS_STATUS_OK : OS_STATUS_OUT_OF_BOUNDS;
+        return byte_count == 0U && wasm_address == 0U ? 0 : -WM_EFAULT;
     }
     return os_memory_status(wm_memory_read(memory, wasm_address, out_buffer, byte_count));
 }
 
-OsStatus os_task_write_memory(
+int os_task_write_memory(
     OsTaskHandle task,
     uint32_t wasm_address,
     const uint8_t* buffer,
@@ -137,21 +137,21 @@ OsStatus os_task_write_memory(
 )
 {
     WmMemory* memory = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (byte_count > 0U && buffer == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     status = os_task_memory(task, &memory);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     if (memory == NULL)
     {
-        return byte_count == 0U && wasm_address == 0U ? OS_STATUS_OK : OS_STATUS_OUT_OF_BOUNDS;
+        return byte_count == 0U && wasm_address == 0U ? 0 : -WM_EFAULT;
     }
     return os_memory_status(wm_memory_write(memory, wasm_address, buffer, byte_count));
 }
@@ -177,39 +177,39 @@ static uint32_t os_task_resident_memory_size(OsTaskHandle task)
     return memory != NULL ? wm_memory_resident(memory) : 0U;
 }
 
-/* The task's linear memory to reach now; NULL (and OS_STATUS_OK) when the program has none. */
-static OsStatus os_task_memory(OsTaskHandle task, WmMemory** out_memory)
+/* The task's linear memory to reach now; NULL (and 0) when the program has none. */
+static int os_task_memory(OsTaskHandle task, WmMemory** out_memory)
 {
     if (task == NULL || out_memory == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     *out_memory = NULL;
 
     if (!os_task_is_in_list(task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     /* A swapped-out task keeps its memory, paged, in its store: reaching it brings its frames back. */
     if (task->swapped)
     {
         *out_memory = os_task_kept_memory(task);
-        return *out_memory != NULL ? OS_STATUS_OK : OS_STATUS_BUSY;
+        return *out_memory != NULL ? 0 : -WM_EBUSY;
     }
 
     if (task->wasm_runtime == NULL)
     {
-        return OS_STATUS_TASK_DEAD;
+        return -WM_EDEAD;
     }
 
     *out_memory = task->wasm_instance != NULL ? wm_instance_memory(task->wasm_instance) : NULL;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /* The wasm address of a host pointer into the task's one-block memory; a paged memory has none. */
-OsStatus os_task_get_memory_address(
+int os_task_get_memory_address(
     OsTaskHandle task,
     const void* memory,
     uint32_t byte_count,
@@ -221,57 +221,57 @@ OsStatus os_task_get_memory_address(
     uint32_t memory_size = 0U;
     uintptr_t memory_address = (uintptr_t)memory;
     uintptr_t offset = 0U;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (task == NULL || memory == NULL || out_wasm_address == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     *out_wasm_address = 0U;
 
     status = os_task_memory(task, &wasm_memory);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
-        return status == OS_STATUS_TASK_DEAD ? OS_STATUS_OUT_OF_BOUNDS : status;
+        return status == -WM_EDEAD ? -WM_EFAULT : status;
     }
     data = wasm_memory != NULL ? wm_memory_data(wasm_memory, &memory_size) : NULL;
     if (data == NULL || memory_address < (uintptr_t)data)
     {
-        return OS_STATUS_OUT_OF_BOUNDS;
+        return -WM_EFAULT;
     }
 
     offset = memory_address - (uintptr_t)data;
     if (offset > (uintptr_t)memory_size ||
         byte_count > memory_size - (uint32_t)offset)
     {
-        return OS_STATUS_OUT_OF_BOUNDS;
+        return -WM_EFAULT;
     }
 
     *out_wasm_address = (uint32_t)offset;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_guest_begin(uint32_t* raw_return)
+int os_guest_begin(uint32_t* raw_return)
 {
     return os_import_wait_begin(raw_return);
 }
 
-WmResult os_guest_end(void)
+int os_guest_end(void)
 {
     return os_import_wait_end(1U);
 }
 
-OsStatus os_guest_check(uint32_t address, uint32_t length)
+int os_guest_check(uint32_t address, uint32_t length)
 {
     WmMemory* memory = NULL;
-    OsStatus status = os_task_memory(g_os.current_task, &memory);
+    int status = os_task_memory(g_os.current_task, &memory);
 
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
-    return os_host_memory_in_bounds(memory, address, length) ? OS_STATUS_OK : OS_STATUS_OUT_OF_BOUNDS;
+    return os_host_memory_in_bounds(memory, address, length) ? 0 : -WM_EFAULT;
 }
 
 /*
@@ -280,43 +280,43 @@ OsStatus os_guest_check(uint32_t address, uint32_t length)
  * program's call with that trap once the host function returns, as if the
  * program had touched the frame itself.
  */
-static OsStatus os_guest_fault(WmResult result)
+static int os_guest_fault(int result)
 {
-    if (result != NULL && g_os.current_task != NULL && g_os.current_task->wasm_runtime != NULL)
+    if (result != 0 && g_os.current_task != 0 && g_os.current_task->wasm_runtime != 0)
     {
         (void)wm_trap(g_os.current_task->wasm_runtime, result);
     }
     return os_memory_status(result);
 }
 
-OsStatus os_guest_read(uint32_t address, void* out, uint32_t length)
+int os_guest_read(uint32_t address, void* out, uint32_t length)
 {
     WmMemory* memory = NULL;
-    OsStatus status = os_task_memory(g_os.current_task, &memory);
+    int status = os_task_memory(g_os.current_task, &memory);
 
-    if (status != OS_STATUS_OK || memory == NULL)
+    if (status != 0 || memory == NULL)
     {
-        return status != OS_STATUS_OK || length != 0U || address != 0U ? OS_STATUS_OUT_OF_BOUNDS : OS_STATUS_OK;
+        return status != 0 || length != 0U || address != 0U ? -WM_EFAULT : 0;
     }
     if (!os_host_memory_in_bounds(memory, address, length))
     {
-        return OS_STATUS_OUT_OF_BOUNDS;
+        return -WM_EFAULT;
     }
     return os_guest_fault(wm_memory_read(memory, address, out, length));
 }
 
-OsStatus os_guest_write(uint32_t address, const void* data, uint32_t length)
+int os_guest_write(uint32_t address, const void* data, uint32_t length)
 {
     WmMemory* memory = NULL;
-    OsStatus status = os_task_memory(g_os.current_task, &memory);
+    int status = os_task_memory(g_os.current_task, &memory);
 
-    if (status != OS_STATUS_OK || memory == NULL)
+    if (status != 0 || memory == NULL)
     {
-        return status != OS_STATUS_OK || length != 0U || address != 0U ? OS_STATUS_OUT_OF_BOUNDS : OS_STATUS_OK;
+        return status != 0 || length != 0U || address != 0U ? -WM_EFAULT : 0;
     }
     if (!os_host_memory_in_bounds(memory, address, length))
     {
-        return OS_STATUS_OUT_OF_BOUNDS;
+        return -WM_EFAULT;
     }
     return os_guest_fault(wm_memory_write(memory, address, data, length));
 }
@@ -327,7 +327,7 @@ static void os_guest_unpin(uint32_t task_id, uint32_t address, uint32_t length)
     OsTaskHandle task = os_task_find_by_id(task_id);
     WmMemory* memory = NULL;
 
-    if (task != NULL && os_task_memory(task, &memory) == OS_STATUS_OK && memory != NULL)
+    if (task != NULL && os_task_memory(task, &memory) == 0 && memory != NULL)
     {
         (void)wm_memory_pin(memory, address, length, -1);
     }
@@ -339,7 +339,7 @@ static OsGuestKept* os_guest_copy_of(const OsGuestBuffer* buffer)
 }
 
 /* Write a copy back into its task's memory, if the task is still there. */
-static OsStatus os_guest_copy_write_back(const OsGuestKept* copy)
+static int os_guest_copy_write_back(const OsGuestKept* copy)
 {
     OsTaskHandle task = (copy->access & OS_GUEST_OUT) != 0U && !copy->pinned ? os_task_find_by_id(copy->task_id) : NULL;
 
@@ -349,27 +349,27 @@ static OsStatus os_guest_copy_write_back(const OsGuestKept* copy)
     }
     if (task == NULL)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
     /* During the task's own call a failure traps it; a background transfer's end only reports it. */
     return task == g_os.current_task ? os_guest_write(copy->address, copy->data, copy->length)
                                      : os_task_write_memory(task, copy->address, copy->data, copy->length);
 }
 
-OsStatus os_guest_buffer_open(OsGuestBuffer* buffer, uint32_t address, uint32_t length, uint8_t access)
+int os_guest_buffer_open(OsGuestBuffer* buffer, uint32_t address, uint32_t length, uint8_t access)
 {
     WmMemory* memory = NULL;
     OsGuestKept* copy = NULL;
-    OsStatus status = os_task_memory(g_os.current_task, &memory);
+    int status = os_task_memory(g_os.current_task, &memory);
 
     memset(buffer, 0, sizeof(*buffer));
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     if (!os_host_memory_in_bounds(memory, address, length))
     {
-        return OS_STATUS_OUT_OF_BOUNDS;
+        return -WM_EFAULT;
     }
     buffer->address = address;
     buffer->length = length;
@@ -377,10 +377,10 @@ OsStatus os_guest_buffer_open(OsGuestBuffer* buffer, uint32_t address, uint32_t 
     buffer->access = access;
     if (length == 0U)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
     status = os_guest_fault(wm_memory_pointer(memory, address, length, &buffer->data));
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -392,19 +392,19 @@ OsStatus os_guest_buffer_open(OsGuestBuffer* buffer, uint32_t address, uint32_t 
          * pool does not move. They are in RAM now, so pinning makes no frame
          * and takes none.
          */
-        if (wm_memory_pin(memory, address, length, 1) != NULL)
+        if (wm_memory_pin(memory, address, length, 1) != 0)
         {
             buffer->data = NULL;
-            return OS_STATUS_OUT_OF_MEMORY;
+            return -WM_ENOMEM;
         }
         buffer->pinned = 1U;
-        return OS_STATUS_OK;
+        return 0;
     }
     /* Split across pages: the port works on a copy. */
     copy = (OsGuestKept*)malloc(offsetof(OsGuestKept, data) + length);
     if (copy == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     copy->next = NULL;
     copy->address = address;
@@ -413,19 +413,19 @@ OsStatus os_guest_buffer_open(OsGuestBuffer* buffer, uint32_t address, uint32_t 
     copy->access = access;
     copy->pinned = 0U;
     status = os_guest_fault(wm_memory_read(memory, address, copy->data, length));
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         free(copy);
         return status;
     }
     buffer->data = copy->data;
     buffer->copied = 1U;
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_guest_buffer_close(OsGuestBuffer* buffer)
+int os_guest_buffer_close(OsGuestBuffer* buffer)
 {
-    OsStatus status = buffer->copied ? os_guest_copy_write_back(os_guest_copy_of(buffer)) : OS_STATUS_OK;
+    int status = buffer->copied ? os_guest_copy_write_back(os_guest_copy_of(buffer)) : 0;
 
     os_guest_buffer_drop(buffer);
     return status;
@@ -475,15 +475,15 @@ void os_guest_buffer_keep(OsGuestBuffer* buffer, OsGuestKept** list)
     buffer->length = 0U;
 }
 
-OsStatus os_guest_kept_close(OsGuestKept** list)
+int os_guest_kept_close(OsGuestKept** list)
 {
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     while (*list != NULL)
     {
         OsGuestKept* copy = *list;
-        OsStatus one = os_guest_copy_write_back(copy);
-        if (one != OS_STATUS_OK)
+        int one = os_guest_copy_write_back(copy);
+        if (one != 0)
         {
             status = one;
         }

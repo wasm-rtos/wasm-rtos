@@ -3,13 +3,13 @@
 
 static OsQueueHandle os_queue_allocate(void);
 static void os_queue_free(OsObject* object);
-static OsStatus os_queue_deliver_to_waiting_receiver(
+static int os_queue_deliver_to_waiting_receiver(
     OsTaskHandle task,
     const void* item
 );
 static void os_queue_fill_from_waiting_sender(OsQueueHandle queue);
 
-OsStatus os_queue_create(
+int os_queue_create(
     OsQueueHandle* out_queue,
     uint32_t item_size,
     uint32_t item_count
@@ -20,13 +20,13 @@ OsStatus os_queue_create(
 
     if (out_queue == NULL || item_size == 0U || item_count == 0U)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!g_os.initialized)
     {
-        OsStatus status = os_init(NULL, 0U);
-        if (status != OS_STATUS_OK)
+        int status = os_init(NULL, 0U);
+        if (status != 0)
         {
             return status;
         }
@@ -34,7 +34,7 @@ OsStatus os_queue_create(
 
     if ((size_t)item_count > ((size_t)-1) / (size_t)item_size)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     *out_queue = NULL;
@@ -43,14 +43,14 @@ OsStatus os_queue_create(
     queue = os_queue_allocate();
     if (queue == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
 
     queue->storage = (uint8_t*)calloc(1U, storage_size);
     if (queue->storage == NULL)
     {
         os_queue_free(&queue->object);
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
 
     queue->item_size = item_size;
@@ -59,7 +59,7 @@ OsStatus os_queue_create(
     os_object_add(OS_OBJECT_QUEUE, &queue->object);
 
     *out_queue = queue;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 void os_queue_delete(OsQueueHandle queue)
@@ -77,7 +77,7 @@ void os_queue_delete(OsQueueHandle queue)
              task->wait_type == OS_TASK_WAIT_QUEUE_RECEIVE) &&
             task->wait_object.queue == queue)
         {
-            os_complete_task_wait(task, OS_STATUS_QUEUE_NOT_FOUND, 0U);
+            os_complete_task_wait(task, -WM_EBADH, 0U);
         }
     }
 
@@ -102,20 +102,20 @@ OsQueueHandle os_queue_find_by_id(uint32_t queue_id)
     return (OsQueueHandle)os_object_get(OS_OBJECT_QUEUE, queue_id);
 }
 
-OsStatus os_queue_send(OsQueueHandle queue, const void* item)
+int os_queue_send(OsQueueHandle queue, const void* item)
 {
     OsTaskHandle receiver = NULL;
     uint8_t* destination = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (queue == NULL || item == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
-        return OS_STATUS_QUEUE_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     receiver = os_select_waiter(OS_TASK_WAIT_QUEUE_RECEIVE, queue);
@@ -129,7 +129,7 @@ OsStatus os_queue_send(OsQueueHandle queue, const void* item)
 
     if (queue->count >= queue->item_count)
     {
-        return OS_STATUS_QUEUE_FULL;
+        return -WM_EFULL;
     }
 
     destination = queue->storage + ((size_t)queue->tail * (size_t)queue->item_size);
@@ -138,26 +138,26 @@ OsStatus os_queue_send(OsQueueHandle queue, const void* item)
     ++queue->count;
     os_wake_any_waiters();
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_queue_receive(OsQueueHandle queue, void* out_item)
+int os_queue_receive(OsQueueHandle queue, void* out_item)
 {
     uint8_t* source = NULL;
 
     if (queue == NULL || out_item == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
-        return OS_STATUS_QUEUE_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (queue->count == 0U)
     {
-        return OS_STATUS_QUEUE_EMPTY;
+        return -WM_EEMPTY;
     }
 
     source = queue->storage + ((size_t)queue->head * (size_t)queue->item_size);
@@ -169,20 +169,20 @@ OsStatus os_queue_receive(OsQueueHandle queue, void* out_item)
     os_recalculate_task_counters();
     os_preempt_for_higher_priority_ready_task();
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_queue_send_wait(
+int os_queue_send_wait(
     OsQueueHandle queue,
     const void* item,
     uint32_t timeout_ms
 )
 {
     OsTaskHandle task = g_os.current_task;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     status = os_queue_send(queue, item);
-    if (status != OS_STATUS_QUEUE_FULL)
+    if (status != -WM_EFULL)
     {
         if (task != NULL)
         {
@@ -196,19 +196,19 @@ OsStatus os_queue_send_wait(
     {
         if (task != NULL)
         {
-            task->last_wait_status = OS_STATUS_TIMEOUT;
+            task->last_wait_status = -WM_ETIMEOUT;
             task->last_wait_value = 0U;
         }
-        return OS_STATUS_TIMEOUT;
+        return -WM_ETIMEOUT;
     }
 
     if (task == NULL || task->state != OS_TASK_RUNNING)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -216,14 +216,14 @@ OsStatus os_queue_send_wait(
     task->wait_queue_item = (uint8_t*)malloc(queue->item_size);
     if (task->wait_queue_item == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
 
     memcpy(task->wait_queue_item, item, queue->item_size);
     task->wait_object.queue = queue;
     task->wait_return_kind = OS_WAIT_RETURN_STATUS;
     status = os_begin_task_wait(task, OS_TASK_WAIT_QUEUE_SEND, timeout_ms);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         os_clear_queue_wait(task);
     }
@@ -235,28 +235,28 @@ OsStatus os_queue_send_wait(
  * An empty queue: the current task waits for an item, which the sender's
  * wakeup writes to wasm_output_address in its memory.
  */
-static OsStatus os_queue_receive_begin_wait(OsQueueHandle queue, uint32_t wasm_output_address, uint32_t timeout_ms)
+static int os_queue_receive_begin_wait(OsQueueHandle queue, uint32_t wasm_output_address, uint32_t timeout_ms)
 {
     OsTaskHandle task = g_os.current_task;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (timeout_ms == 0U)
     {
         if (task != NULL)
         {
-            task->last_wait_status = OS_STATUS_TIMEOUT;
+            task->last_wait_status = -WM_ETIMEOUT;
             task->last_wait_value = 0U;
         }
-        return OS_STATUS_TIMEOUT;
+        return -WM_ETIMEOUT;
     }
 
     if (task == NULL || task->state != OS_TASK_RUNNING)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -266,7 +266,7 @@ static OsStatus os_queue_receive_begin_wait(OsQueueHandle queue, uint32_t wasm_o
     task->wait_queue_wasm_output_address = wasm_output_address;
     task->wait_return_kind = OS_WAIT_RETURN_STATUS;
     status = os_begin_task_wait(task, OS_TASK_WAIT_QUEUE_RECEIVE, timeout_ms);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         os_clear_queue_wait(task);
     }
@@ -274,7 +274,7 @@ static OsStatus os_queue_receive_begin_wait(OsQueueHandle queue, uint32_t wasm_o
     return status;
 }
 
-OsStatus os_queue_receive_wait(
+int os_queue_receive_wait(
     OsQueueHandle queue,
     void* out_item,
     uint32_t timeout_ms
@@ -282,9 +282,9 @@ OsStatus os_queue_receive_wait(
 {
     OsTaskHandle task = g_os.current_task;
     uint32_t wasm_output_address = 0U;
-    OsStatus status = os_queue_receive(queue, out_item);
+    int status = os_queue_receive(queue, out_item);
 
-    if (status != OS_STATUS_QUEUE_EMPTY)
+    if (status != -WM_EEMPTY)
     {
         if (task != NULL)
         {
@@ -300,32 +300,32 @@ OsStatus os_queue_receive_wait(
 
     /* Only a pointer into the task's own one-block memory can be written to later. */
     status = os_task_get_memory_address(task, out_item, queue->item_size, &wasm_output_address);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
-        task->last_wait_status = OS_STATUS_UNSUPPORTED;
+        task->last_wait_status = -WM_EUNSUPPORTED;
         task->last_wait_value = 0U;
-        return OS_STATUS_UNSUPPORTED;
+        return -WM_EUNSUPPORTED;
     }
     return os_queue_receive_begin_wait(queue, wasm_output_address, timeout_ms);
 }
 
-OsStatus os_queue_receive_wait_guest(OsQueueHandle queue, uint32_t address, uint32_t timeout_ms)
+int os_queue_receive_wait_guest(OsQueueHandle queue, uint32_t address, uint32_t timeout_ms)
 {
     OsTaskHandle task = g_os.current_task;
     OsGuestBuffer item;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
-        return OS_STATUS_QUEUE_NOT_FOUND;
+        return -WM_EBADH;
     }
     status = os_guest_buffer_open(&item, address, queue->item_size, OS_GUEST_OUT);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
     status = os_queue_receive(queue, item.data);
-    if (status == OS_STATUS_OK)
+    if (status == 0)
     {
         status = os_guest_buffer_close(&item);
     }
@@ -333,7 +333,7 @@ OsStatus os_queue_receive_wait_guest(OsQueueHandle queue, uint32_t address, uint
     {
         os_guest_buffer_drop(&item);
     }
-    if (status != OS_STATUS_QUEUE_EMPTY)
+    if (status != -WM_EEMPTY)
     {
         if (task != NULL)
         {
@@ -386,31 +386,31 @@ void os_queue_free_all(void)
     os_objects_free(OS_OBJECT_QUEUE, os_queue_free);
 }
 
-static OsStatus os_queue_deliver_to_waiting_receiver(
+static int os_queue_deliver_to_waiting_receiver(
     OsTaskHandle task,
     const void* item
 )
 {
     OsQueueHandle queue = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (task == NULL || item == NULL ||
         task->wait_type != OS_TASK_WAIT_QUEUE_RECEIVE)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     queue = task->wait_object.queue;
     if (!os_object_exists(OS_OBJECT_QUEUE, queue))
     {
-        os_complete_task_wait(task, OS_STATUS_QUEUE_NOT_FOUND, 0U);
-        return OS_STATUS_QUEUE_NOT_FOUND;
+        os_complete_task_wait(task, -WM_EBADH, 0U);
+        return -WM_EBADH;
     }
 
     if (!task->wait_queue_has_wasm_output)
     {
-        os_complete_task_wait(task, OS_STATUS_INVALID_ARGUMENT, 0U);
-        return OS_STATUS_INVALID_ARGUMENT;
+        os_complete_task_wait(task, -WM_EINVAL, 0U);
+        return -WM_EINVAL;
     }
 
     /* Also into a swapped-out task's memory: it is kept, paged, and its frame comes back. */
@@ -443,7 +443,7 @@ static void os_queue_fill_from_waiting_sender(OsQueueHandle queue)
 
     if (sender->wait_queue_item == NULL)
     {
-        os_complete_task_wait(sender, OS_STATUS_INVALID_ARGUMENT, 0U);
+        os_complete_task_wait(sender, -WM_EINVAL, 0U);
         return;
     }
 
@@ -452,10 +452,10 @@ static void os_queue_fill_from_waiting_sender(OsQueueHandle queue)
     memcpy(destination, sender->wait_queue_item, queue->item_size);
     queue->tail = (queue->tail + 1U) % queue->item_count;
     ++queue->count;
-    os_complete_task_wait(sender, OS_STATUS_OK, 0U);
+    os_complete_task_wait(sender, 0, 0U);
 }
 
-OsStatus os_queue_set_name(OsQueueHandle queue, const char* name)
+int os_queue_set_name(OsQueueHandle queue, const char* name)
 {
     return os_object_set_name(OS_OBJECT_QUEUE, os_queue_get_id(queue), name);
 }
@@ -474,7 +474,7 @@ static OS_HOST_FUNCTION(os_abi_queue_create)
     OsQueueHandle queue = NULL;
     uint32_t id = 0U;
     int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     OS_ABI_UNUSED();
 
     if (result < 0)
@@ -497,7 +497,7 @@ static OS_HOST_FUNCTION(os_abi_queue_create)
         OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_QUEUE, id));
     }
     status = os_queue_create(&queue, item_size, capacity);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         OS_HOST_RETURN(hw_abi_error(status));
     }
@@ -511,7 +511,7 @@ static int32_t os_abi_queue_transfer(int32_t handle, uint32_t item_address, uint
     OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_QUEUE);
     OsQueueHandle queue = entry != NULL ? os_queue_find_by_id(entry->id) : NULL;
     OsGuestBuffer item;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (queue == NULL)
     {
@@ -527,11 +527,11 @@ static int32_t os_abi_queue_transfer(int32_t handle, uint32_t item_address, uint
     {
         status = os_guest_buffer_open(&item, item_address, os_queue_get_item_size(queue), OS_GUEST_IN);
     }
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return HW_GUEST_BUFFER_ERROR(status);
     }
-    if (os_guest_begin(raw_return) != OS_STATUS_OK)
+    if (os_guest_begin(raw_return) != 0)
     {
         os_guest_buffer_drop(&item);
         return -WR_EFAULT;
@@ -546,7 +546,7 @@ static int32_t os_abi_queue_transfer(int32_t handle, uint32_t item_address, uint
         os_guest_buffer_drop(&item);
     }
     /* Without a timeout the caller only tries: say why it could not. */
-    if (timeout_ms == 0U && status == OS_STATUS_TIMEOUT)
+    if (timeout_ms == 0U && status == -WM_ETIMEOUT)
     {
         return receive ? -WR_EEMPTY : -WR_EFULL;
     }

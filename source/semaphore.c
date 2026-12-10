@@ -3,7 +3,7 @@
 
 static OsSemaphoreHandle os_semaphore_allocate(void);
 
-OsStatus os_semaphore_create(
+int os_semaphore_create(
     OsSemaphoreHandle* out_semaphore,
     uint32_t max_count,
     uint32_t initial_count
@@ -13,13 +13,13 @@ OsStatus os_semaphore_create(
 
     if (out_semaphore == NULL || max_count == 0U || initial_count > max_count)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!g_os.initialized)
     {
-        OsStatus status = os_init(NULL, 0U);
-        if (status != OS_STATUS_OK)
+        int status = os_init(NULL, 0U);
+        if (status != 0)
         {
             return status;
         }
@@ -29,14 +29,14 @@ OsStatus os_semaphore_create(
     semaphore = os_semaphore_allocate();
     if (semaphore == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     semaphore->max_count = max_count;
     semaphore->count = initial_count;
     os_kind_add(&os_semaphore_kind);
     os_object_add(OS_OBJECT_SEMAPHORE, &semaphore->object);
     *out_semaphore = semaphore;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 void os_semaphore_delete(OsSemaphoreHandle semaphore)
@@ -53,7 +53,7 @@ void os_semaphore_delete(OsSemaphoreHandle semaphore)
         if (task->wait_type == OS_TASK_WAIT_SEMAPHORE &&
             task->wait_object.semaphore == semaphore)
         {
-            os_complete_task_wait(task, OS_STATUS_SEMAPHORE_NOT_FOUND, 0U);
+            os_complete_task_wait(task, -WM_EBADH, 0U);
         }
     }
 
@@ -78,43 +78,43 @@ OsSemaphoreHandle os_semaphore_find_by_id(uint32_t semaphore_id)
     return (OsSemaphoreHandle)os_object_get(OS_OBJECT_SEMAPHORE, semaphore_id);
 }
 
-OsStatus os_semaphore_take(OsSemaphoreHandle semaphore, uint32_t timeout_ms)
+int os_semaphore_take(OsSemaphoreHandle semaphore, uint32_t timeout_ms)
 {
     OsTaskHandle task = g_os.current_task;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (semaphore == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_object_exists(OS_OBJECT_SEMAPHORE, semaphore))
     {
-        return OS_STATUS_SEMAPHORE_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (task == NULL || task->state != OS_TASK_RUNNING)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (semaphore->count > 0U)
     {
         --semaphore->count;
-        task->last_wait_status = OS_STATUS_OK;
+        task->last_wait_status = 0;
         task->last_wait_value = 0U;
-        return OS_STATUS_OK;
+        return 0;
     }
 
     if (timeout_ms == 0U)
     {
-        task->last_wait_status = OS_STATUS_TIMEOUT;
+        task->last_wait_status = -WM_ETIMEOUT;
         task->last_wait_value = 0U;
-        return OS_STATUS_TIMEOUT;
+        return -WM_ETIMEOUT;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -122,46 +122,46 @@ OsStatus os_semaphore_take(OsSemaphoreHandle semaphore, uint32_t timeout_ms)
     task->wait_object.semaphore = semaphore;
     task->wait_return_kind = OS_WAIT_RETURN_STATUS;
     status = os_begin_task_wait(task, OS_TASK_WAIT_SEMAPHORE, timeout_ms);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         task->wait_object.semaphore = NULL;
         return status;
     }
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_semaphore_give(OsSemaphoreHandle semaphore)
+int os_semaphore_give(OsSemaphoreHandle semaphore)
 {
     OsTaskHandle waiter = NULL;
 
     if (semaphore == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_object_exists(OS_OBJECT_SEMAPHORE, semaphore))
     {
-        return OS_STATUS_SEMAPHORE_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     waiter = os_select_waiter(OS_TASK_WAIT_SEMAPHORE, semaphore);
     if (waiter != NULL)
     {
-        os_complete_task_wait(waiter, OS_STATUS_OK, 0U);
+        os_complete_task_wait(waiter, 0, 0U);
         os_recalculate_task_counters();
         os_preempt_for_higher_priority_ready_task();
-        return OS_STATUS_OK;
+        return 0;
     }
 
     if (semaphore->count >= semaphore->max_count)
     {
-        return OS_STATUS_SEMAPHORE_FULL;
+        return -WM_EFULL;
     }
 
     ++semaphore->count;
     os_wake_any_waiters();
-    return OS_STATUS_OK;
+    return 0;
 }
 
 uint32_t os_semaphore_get_count(OsSemaphoreHandle semaphore)
@@ -194,7 +194,7 @@ void os_semaphore_free_all(void)
     os_objects_free(OS_OBJECT_SEMAPHORE, os_object_free);
 }
 
-OsStatus os_semaphore_set_name(OsSemaphoreHandle semaphore, const char* name)
+int os_semaphore_set_name(OsSemaphoreHandle semaphore, const char* name)
 {
     return os_object_set_name(OS_OBJECT_SEMAPHORE, os_semaphore_get_id(semaphore), name);
 }
@@ -213,7 +213,7 @@ static OS_HOST_FUNCTION(os_abi_semaphore_create)
     OsSemaphoreHandle semaphore = NULL;
     uint32_t id = 0U;
     int32_t result = hw_abi_read_name(name_address, name_length, name_storage, &name);
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     OS_ABI_UNUSED();
 
     if (result < 0)
@@ -234,7 +234,7 @@ static OS_HOST_FUNCTION(os_abi_semaphore_create)
         OS_HOST_RETURN(os_abi_handle_or_release(OS_OBJECT_SEMAPHORE, id));
     }
     status = os_semaphore_create(&semaphore, max_count, initial_count);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         OS_HOST_RETURN(hw_abi_error(status));
     }
@@ -247,14 +247,14 @@ static OS_HOST_FUNCTION(os_abi_semaphore_take)
     OS_HOST_ARG(int32_t, handle);
     OS_HOST_ARG(uint32_t, timeout_ms);
     OsAbiHandle* entry = os_abi_handle_get(handle, OS_OBJECT_SEMAPHORE);
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     OS_ABI_UNUSED();
 
     if (entry == NULL)
     {
         OS_HOST_RETURN(-WR_EBADH);
     }
-    if (os_guest_begin((uint32_t*)raw_return) != OS_STATUS_OK)
+    if (os_guest_begin((uint32_t*)raw_return) != 0)
     {
         OS_HOST_RETURN(-WR_EFAULT);
     }

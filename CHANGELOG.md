@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Errors are the engine's codes** (wasm-rtos-vm decision 37): `OsStatus` and
+  `OS_STATUS_...` are gone, every call returns 0 or `-WM_E...`; the kernel's
+  reasons are 0x2000 on (`os_reasons.def`), their texts the part
+  `os_error_texts`; the last error keeps code and reason. A loader's "not mine"
+  is `OS_NOT_MINE`. The ABI is unchanged.
+
 - **The scheduler no longer runs the clock's events when the millisecond has
   not changed** (decision 24): a poll in the same millisecond, and
   `os_schedule` without a clock, do nothing. A hardware wakeup that fired

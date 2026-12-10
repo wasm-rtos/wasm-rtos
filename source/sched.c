@@ -9,20 +9,20 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task);
 static void os_task_count_fuel(OsTaskHandle task);
 static void os_write_wait_return(OsTaskHandle task, uint32_t value);
 
-OsStatus os_clock_port_set(const OsClockPort* port)
+int os_clock_port_set(const OsClockPort* port)
 {
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (port == NULL || port->now_ms == NULL ||
         ((port->arm_wakeup == NULL) != (port->cancel_wakeup == NULL)))
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!g_os.initialized)
     {
         status = os_init(NULL, 0U);
-        if (status != OS_STATUS_OK)
+        if (status != 0)
         {
             return status;
         }
@@ -51,31 +51,31 @@ void os_clock_port_clear(void)
     g_os.time_update_initialized = 0U;
 }
 
-OsStatus os_clock_poll(void)
+int os_clock_poll(void)
 {
     uint32_t now_ms = 0U;
 
     if (!g_os.initialized)
     {
-        return OS_STATUS_ERROR;
+        return -WM_EIO;
     }
 
     if (g_clock_port->now_ms == NULL)
     {
-        return OS_STATUS_UNSUPPORTED;
+        return -WM_EUNSUPPORTED;
     }
 
     now_ms = g_clock_port->now_ms(g_clock_port->context);
     return os_update_time_ms(now_ms);
 }
 
-OsStatus os_clock_wakeup(void)
+int os_clock_wakeup(void)
 {
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (!os_clock_is_tickless())
     {
-        return OS_STATUS_UNSUPPORTED;
+        return -WM_EUNSUPPORTED;
     }
 
     g_os.clock_wakeup_armed = 0U;
@@ -99,14 +99,14 @@ void os_tick(uint32_t milliseconds)
     os_advance_tick_ms(milliseconds);
 }
 
-OsStatus os_update_time_ms(uint32_t now_ms)
+int os_update_time_ms(uint32_t now_ms)
 {
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (!g_os.initialized)
     {
         status = os_init(NULL, 0U);
-        if (status != OS_STATUS_OK)
+        if (status != 0)
         {
             return status;
         }
@@ -117,7 +117,7 @@ OsStatus os_update_time_ms(uint32_t now_ms)
         g_os.last_time_update_ms = now_ms;
         g_os.time_update_initialized = 1U;
         os_update_time_events();
-        return OS_STATUS_OK;
+        return 0;
     }
 
     {
@@ -131,7 +131,7 @@ OsStatus os_update_time_ms(uint32_t now_ms)
         }
     }
 
-    return OS_STATUS_OK;
+    return 0;
 }
 
 uint32_t os_get_tick_ms(void)
@@ -193,15 +193,15 @@ uint32_t os_get_next_wakeup_ms(void)
     return next_wakeup_ms;
 }
 
-OsStatus os_schedule(void)
+int os_schedule(void)
 {
     OsTaskHandle task = NULL;
     OsTaskRunResult run_result = OS_TASK_RUN_ERROR;
-    OsStatus schedule_status = OS_STATUS_OK;
+    int schedule_status = 0;
 
     if (!g_os.initialized)
     {
-        return OS_STATUS_NO_READY_TASKS;
+        return -WM_EEMPTY;
     }
 
     /* What drivers saw in the background, such as edges from interrupt handlers. */
@@ -232,7 +232,7 @@ OsStatus os_schedule(void)
         {
             (void)g_os.page->clean_one();
         }
-        return OS_STATUS_NO_READY_TASKS;
+        return -WM_EEMPTY;
     }
 
     g_os.current_task = task;
@@ -266,7 +266,7 @@ OsStatus os_schedule(void)
     if (task->delete_requested)
     {
         os_destroy_task(task);
-        return OS_STATUS_OK;
+        return 0;
     }
 
     if (task->state != OS_TASK_RUNNING)
@@ -305,7 +305,7 @@ OsStatus os_schedule(void)
             os_task_record_error(task);
             os_record_task_exit(task, OS_TASK_EXIT_WASM_ERROR, 1U);
             os_set_task_dead(task);
-            schedule_status = OS_STATUS_WASM_ERROR;
+            schedule_status = -WM_EBADPROGRAM;
             break;
     }
 
@@ -392,7 +392,7 @@ void os_request_preempt(void)
     }
 }
 
-OsStatus os_begin_task_wait(
+int os_begin_task_wait(
     OsTaskHandle task,
     OsTaskWaitType wait_type,
     uint32_t timeout_ms
@@ -402,7 +402,7 @@ OsStatus os_begin_task_wait(
         wait_type == OS_TASK_WAIT_NONE || wait_type == OS_TASK_WAIT_DELAY ||
         (timeout_ms != OS_WAIT_FOREVER && timeout_ms > (uint32_t)INT32_MAX))
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     task->wait_type = wait_type;
@@ -411,18 +411,18 @@ OsStatus os_begin_task_wait(
     task->wake_tick_ms = task->wait_has_timeout
         ? g_os.tick_ms + timeout_ms
         : 0U;
-    task->last_wait_status = OS_STATUS_OK;
+    task->last_wait_status = 0;
     task->last_wait_value = 0U;
     task->state = OS_TASK_WAITING;
     os_request_task_stop(task);
     os_recalculate_task_counters();
     os_clock_rearm();
-    return OS_STATUS_OK;
+    return 0;
 }
 
 void os_complete_task_wait(
     OsTaskHandle task,
-    OsStatus status,
+    int status,
     uint32_t value
 )
 {
@@ -437,7 +437,7 @@ void os_complete_task_wait(
     task->last_wait_value = value;
     if (task->wait_return_kind == OS_WAIT_RETURN_ABI)
     {
-        return_value = status == OS_STATUS_OK ? value : (uint32_t)hw_abi_error(status);
+        return_value = status == 0 ? value : (uint32_t)hw_abi_error(status);
     }
     else
     {
@@ -451,7 +451,7 @@ void os_complete_task_wait(
     os_set_task_ready(task);
 }
 
-void os_cancel_task_wait(OsTaskHandle task, OsStatus status)
+void os_cancel_task_wait(OsTaskHandle task, int status)
 {
     if (task == NULL || task->wait_type == OS_TASK_WAIT_NONE)
     {
@@ -500,7 +500,7 @@ void os_clear_queue_wait(OsTaskHandle task)
     task->wait_queue_wasm_output_address = 0U;
 }
 
-OsStatus os_prepare_wait_return(OsTaskHandle task, uint32_t* raw_return)
+int os_prepare_wait_return(OsTaskHandle task, uint32_t* raw_return)
 {
     uint8_t* stack_start = NULL;
     uint32_t stack_bytes = 0U;
@@ -508,19 +508,19 @@ OsStatus os_prepare_wait_return(OsTaskHandle task, uint32_t* raw_return)
 
     if (task == NULL || raw_return == NULL || task->wasm_runtime == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     /* The stack as it is now: it moves when it grows (wm_runtime_stack), so the place is kept as an offset. */
     stack_start = wm_runtime_stack(task->wasm_runtime, &stack_bytes);
     if (return_address < stack_start || return_address + sizeof(uint32_t) > stack_start + stack_bytes)
     {
-        return OS_STATUS_OUT_OF_BOUNDS;
+        return -WM_EFAULT;
     }
 
     task->wait_has_return_slot = 1U;
     task->wait_return_offset = (uint32_t)(return_address - stack_start);
-    return OS_STATUS_OK;
+    return 0;
 }
 
 void os_clear_wait_return(OsTaskHandle task)
@@ -583,7 +583,7 @@ static void os_update_waiting_tasks(void)
         {
             if (task->wait_type == OS_TASK_WAIT_DELAY)
             {
-                os_complete_task_wait(task, OS_STATUS_OK, 0U);
+                os_complete_task_wait(task, 0, 0U);
             }
             else if (task->wait_type == OS_TASK_WAIT_EVENT_GROUP)
             {
@@ -593,11 +593,11 @@ static void os_update_waiting_tasks(void)
                 {
                     bits = task->wait_object.event_group->bits;
                 }
-                os_complete_task_wait(task, OS_STATUS_TIMEOUT, bits);
+                os_complete_task_wait(task, -WM_ETIMEOUT, bits);
             }
             else
             {
-                os_complete_task_wait(task, OS_STATUS_TIMEOUT, 0U);
+                os_complete_task_wait(task, -WM_ETIMEOUT, 0U);
             }
         }
     }
@@ -623,11 +623,11 @@ static void os_advance_tick_ms(uint32_t milliseconds)
     } while (milliseconds > 0U);
 }
 
-OsStatus os_sync_clock_before_deadline(void)
+int os_sync_clock_before_deadline(void)
 {
     if (g_clock_port->now_ms == NULL || g_os.processing_time_events)
     {
-        return OS_STATUS_OK;
+        return 0;
     }
 
     return os_clock_poll();
@@ -697,20 +697,20 @@ static void os_task_count_fuel(OsTaskHandle task)
 
 static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
 {
-    WmResult result = NULL;
+    int result = 0;
     const char* phase = "call";
 
     if (task != NULL && task->swapped)
     {
-        OsStatus status = g_os.page->swap_in(task);
+        int status = g_os.page->swap_in(task);
         /* No room even after some was made: it waits, swapped out, for RAM a task gives up (decision 19). */
-        if (status == OS_STATUS_OUT_OF_MEMORY && os_page_wait_begin(task) == OS_STATUS_OK)
+        if (status == -WM_ENOMEM && os_page_wait_begin(task) == 0)
         {
             task->wait_bits = 1U;
             os_clear_last_error();
             return OS_TASK_RUN_SUSPENDED;
         }
-        if (status != OS_STATUS_OK)
+        if (status != 0)
         {
             return OS_TASK_RUN_ERROR;
         }
@@ -744,9 +744,9 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
     if (!task->wasm_started)
     {
         task->wasm_started = 1U;
-        if (os_call_entry_function(task, &result) != OS_STATUS_OK)
+        if (os_call_entry_function(task, &result) != 0)
         {
-            os_set_last_error(task, phase, result, OS_STATUS_OUT_OF_MEMORY);
+            os_set_last_error(task, phase, result, -WM_ENOMEM);
             return OS_TASK_RUN_ERROR;
         }
     }
@@ -756,19 +756,20 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
         result = wm_resume(task->wasm_runtime, task->wasm_results);
     }
 
-    if (result == NULL)
+    if (result == 0)
     {
         os_clear_last_error();
         g_os.preempt_requested = 0U;
         task->wasm_needs_resume = 0U;
-        if (os_capture_entry_return_value(task) != OS_STATUS_OK)
+        if (os_capture_entry_return_value(task) != 0)
         {
             return OS_TASK_RUN_ERROR;
         }
         return OS_TASK_RUN_FINISHED;
     }
 
-    if (result == os_exit_trap)
+    /* A WASI exit: a trap with the engine's reason for it, the reason still the last. */
+    if (result == -WM_ETRAPPED && wm_last_reason() == WM_REASON_EXIT)
     {
         os_clear_last_error();
         g_os.preempt_requested = 0U;
@@ -777,7 +778,7 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
         return OS_TASK_RUN_EXITED;
     }
 
-    if (result == wm_fuel_exhausted)
+    if (result == WM_STOP_FUEL)
     {
         os_clear_last_error();
         g_os.preempt_requested = 0U;
@@ -789,7 +790,7 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
      * No heap for its code: a task left alone leaves RAM for it first, as for a task coming back from swap, and it
      * tries again in its next slice (decision 19).
      */
-    if (result == wm_memory_wait && g_os.page != NULL && g_os.page->swap_out_one(task))
+    if (result == WM_STOP_MEMORY && g_os.page != NULL && g_os.page->swap_out_one(task))
     {
         os_clear_last_error();
         g_os.preempt_requested = 0U;
@@ -801,16 +802,16 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
      * The program touched a frame the page store reads in the background, or found no heap for its code: it
      * waits, for the read or for RAM a task gives up (decision 19, wait_bits), and goes on where it stood.
      */
-    if ((result == wm_page_wait || result == wm_memory_wait) && os_page_wait_begin(task) == OS_STATUS_OK)
+    if ((result == WM_STOP_PAGE || result == WM_STOP_MEMORY) && os_page_wait_begin(task) == 0)
     {
-        task->wait_bits = result == wm_memory_wait;
+        task->wait_bits = result == WM_STOP_MEMORY;
         os_clear_last_error();
         g_os.preempt_requested = 0U;
         task->wasm_needs_resume = 1U;
         return OS_TASK_RUN_SUSPENDED;
     }
 
-    if (result == wm_yielded || (task->wasm_runtime != NULL && wm_is_suspended(task->wasm_runtime)))
+    if (result == WM_STOP_YIELD || (task->wasm_runtime != NULL && wm_is_suspended(task->wasm_runtime)))
     {
         os_clear_last_error();
         g_os.preempt_requested = 0U;
@@ -819,7 +820,7 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
     }
 
     g_os.preempt_requested = 0U;
-    os_set_last_error(task, phase, result, OS_STATUS_WASM_ERROR);
+    os_set_last_error(task, phase, result, -WM_EBADPROGRAM);
     task->wasm_needs_resume = 0U;
     return OS_TASK_RUN_ERROR;
 }
@@ -884,35 +885,35 @@ uint8_t os_wait_target_ready(const OsWaitTarget* target)
     }
 }
 
-OsStatus os_wait_any(const OsWaitTarget* targets, uint32_t count, uint32_t timeout_ms, uint32_t* out_index)
+int os_wait_any(const OsWaitTarget* targets, uint32_t count, uint32_t timeout_ms, uint32_t* out_index)
 {
     OsTaskHandle task = g_os.current_task;
     OsWaitTarget* copy = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     uint32_t index = 0U;
 
     if (targets == NULL || count == 0U || out_index == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     for (index = 0U; index < count; ++index)
     {
         if (os_wait_target_ready(&targets[index]))
         {
             *out_index = index;
-            return OS_STATUS_OK;
+            return 0;
         }
     }
     if (timeout_ms == 0U)
     {
-        return OS_STATUS_TIMEOUT;
+        return -WM_ETIMEOUT;
     }
     if (task == NULL || task->state != OS_TASK_RUNNING)
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
@@ -920,11 +921,11 @@ OsStatus os_wait_any(const OsWaitTarget* targets, uint32_t count, uint32_t timeo
     copy = (OsWaitTarget*)malloc((size_t)count * sizeof(OsWaitTarget));
     if (copy == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     memcpy(copy, targets, (size_t)count * sizeof(OsWaitTarget));
     status = os_begin_task_wait(task, OS_TASK_WAIT_ANY, timeout_ms);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         free(copy);
         return status;
@@ -932,7 +933,7 @@ OsStatus os_wait_any(const OsWaitTarget* targets, uint32_t count, uint32_t timeo
     task->wait_targets = copy;
     task->wait_target_count = count;
     task->wait_return_kind = OS_WAIT_RETURN_VALUE;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 /* Wake tasks waiting for any of several objects once one of them is ready. */
@@ -958,7 +959,7 @@ void os_wake_any_waiters(void)
         {
             if (os_wait_target_ready(&task->wait_targets[index]))
             {
-                os_complete_task_wait(task, OS_STATUS_OK, index);
+                os_complete_task_wait(task, 0, index);
                 woke = 1U;
                 break;
             }
@@ -970,12 +971,12 @@ void os_wake_any_waiters(void)
     }
 }
 
-OsStatus os_transfer_wait_begin(void)
+int os_transfer_wait_begin(void)
 {
     return os_begin_task_wait(g_os.current_task, OS_TASK_WAIT_TRANSFER, OS_WAIT_FOREVER);
 }
 
-void os_transfer_wait_end(uint32_t task_id, OsStatus status, uint32_t value)
+void os_transfer_wait_end(uint32_t task_id, int status, uint32_t value)
 {
     OsTaskHandle task = os_task_find_by_id(task_id);
 
@@ -987,11 +988,11 @@ void os_transfer_wait_end(uint32_t task_id, OsStatus status, uint32_t value)
     os_recalculate_task_counters();
 }
 
-OsStatus os_page_wait_begin(OsTaskHandle task)
+int os_page_wait_begin(OsTaskHandle task)
 {
     if (task == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     /* Outside any host call: nothing to return into. */
     task->wait_has_return_slot = 0U;
@@ -1007,7 +1008,7 @@ void os_page_wait_end(uint32_t task_id)
     {
         return;
     }
-    os_complete_task_wait(task, OS_STATUS_OK, 0U);
+    os_complete_task_wait(task, 0, 0U);
     os_recalculate_task_counters();
 }
 
@@ -1021,7 +1022,7 @@ void os_memory_freed(void)
     {
         if (task->state == OS_TASK_WAITING && task->wait_type == OS_TASK_WAIT_PAGE && task->wait_bits)
         {
-            os_complete_task_wait(task, OS_STATUS_OK, 0U);
+            os_complete_task_wait(task, 0, 0U);
             woke = 1U;
         }
     }
@@ -1036,12 +1037,12 @@ void os_transfer_finish_task(uint32_t task_id)
     hw_drivers_finish_task(task_id);
 }
 
-OsStatus os_signal_wait(uint32_t key, uint32_t timeout_ms)
+int os_signal_wait(uint32_t key, uint32_t timeout_ms)
 {
     OsTaskHandle task = g_os.current_task;
-    OsStatus status = os_begin_task_wait(task, OS_TASK_WAIT_SIGNAL, timeout_ms);
+    int status = os_begin_task_wait(task, OS_TASK_WAIT_SIGNAL, timeout_ms);
 
-    if (status == OS_STATUS_OK)
+    if (status == 0)
     {
         task->wait_bits = key;
     }
@@ -1057,7 +1058,7 @@ void os_signal_wake(uint32_t key)
     {
         if (task->state == OS_TASK_WAITING && task->wait_type == OS_TASK_WAIT_SIGNAL && task->wait_bits == key)
         {
-            os_complete_task_wait(task, OS_STATUS_OK, 0U);
+            os_complete_task_wait(task, 0, 0U);
             woke = 1U;
         }
     }
@@ -1067,12 +1068,12 @@ void os_signal_wake(uint32_t key)
     }
 }
 
-OsStatus os_host_wait_begin(uint32_t* result_slot)
+int os_host_wait_begin(uint32_t* result_slot)
 {
     return os_import_wait_begin(result_slot);
 }
 
-WmResult os_host_wait_end(void)
+int os_host_wait_end(void)
 {
     return os_import_wait_end(0U);
 }
@@ -1092,22 +1093,22 @@ uint8_t os_time_reached(uint32_t now, uint32_t target)
  * previous wait state when they start, so the slot is attached again once
  * the import knows whether the task blocks.
  */
-OsStatus os_import_wait_begin(uint32_t* raw_return)
+int os_import_wait_begin(uint32_t* raw_return)
 {
-    OsStatus status = os_prepare_wait_return(g_os.current_task, raw_return);
+    int status = os_prepare_wait_return(g_os.current_task, raw_return);
 
-    g_os.import_return_slot = status == OS_STATUS_OK ? raw_return : NULL;
+    g_os.import_return_slot = status == 0 ? raw_return : NULL;
     return status;
 }
 
-WmResult os_import_wait_end(uint8_t abi)
+int os_import_wait_end(uint8_t abi)
 {
     OsTaskHandle task = g_os.current_task;
     uint32_t* slot = g_os.import_return_slot;
 
     g_os.import_return_slot = NULL;
     if (task != NULL && task->state == OS_TASK_WAITING && task->wait_type != OS_TASK_WAIT_NONE && slot != NULL &&
-        os_prepare_wait_return(task, slot) == OS_STATUS_OK)
+        os_prepare_wait_return(task, slot) == 0)
     {
         if (abi)
         {
@@ -1115,10 +1116,10 @@ WmResult os_import_wait_end(uint8_t abi)
             task->wait_return_kind = OS_WAIT_RETURN_ABI;
         }
         /* Fuel is 0: the program stops when the import returns. */
-        return NULL;
+        return 0;
     }
     os_clear_wait_return(task);
-    return NULL;
+    return 0;
 }
 
 uint64_t os_time_ms64(void)
@@ -1151,16 +1152,16 @@ OsTaskHandle os_select_waiter(OsTaskWaitType wait_type, const void* object)
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static WmResult os_clock_attach(const WmPart* part)
+static int os_clock_attach(const WmPart* part)
 {
     return os_part_result(os_clock_port_set((const OsClockPort*)part));
 }
 
-static WmResult os_clock_detach(const WmPart* part)
+static int os_clock_detach(const WmPart* part)
 {
     (void)part;
     os_clock_port_clear();
-    return NULL;
+    return 0;
 }
 
 const WmPartKind os_clock_port = {"clock port", os_clock_attach, os_clock_detach};

@@ -84,19 +84,19 @@ typedef struct OsWaitTarget
  * wait and makes the wakeup deliver the result in ABI form (the value on
  * success, a negative ABI error otherwise).
  */
-OsStatus os_guest_begin(uint32_t* raw_return);
-WmResult os_guest_end(void);
+int os_guest_begin(uint32_t* raw_return);
+int os_guest_end(void);
 
 /* ---- The program's memory ------------------------------------------------ */
 
 /*
  * The current task's memory is reached by address, as it may be paged:
- * ranges are checked (OS_STATUS_OUT_OF_BOUNDS when outside it, with
+ * ranges are checked (-WM_EFAULT when outside it, with
  * addresses near 4 GiB) and bytes copied in or out.
  */
-OsStatus os_guest_check(uint32_t address, uint32_t length);
-OsStatus os_guest_read(uint32_t address, void* out, uint32_t length);
-OsStatus os_guest_write(uint32_t address, const void* data, uint32_t length);
+int os_guest_check(uint32_t address, uint32_t length);
+int os_guest_read(uint32_t address, void* out, uint32_t length);
+int os_guest_write(uint32_t address, const void* data, uint32_t length);
 
 /*
  * A range of the program's memory a port works on in place. data points
@@ -119,15 +119,15 @@ OsStatus os_guest_write(uint32_t address, const void* data, uint32_t length);
 #define OS_GUEST_OUT HW_GUEST_OUT
 typedef HwGuestBuffer OsGuestBuffer;
 typedef HwGuestKept OsGuestKept;
-OsStatus os_guest_buffer_open(OsGuestBuffer* buffer, uint32_t address, uint32_t length, uint8_t access);
-OsStatus os_guest_buffer_close(OsGuestBuffer* buffer);
+int os_guest_buffer_open(OsGuestBuffer* buffer, uint32_t address, uint32_t length, uint8_t access);
+int os_guest_buffer_close(OsGuestBuffer* buffer);
 /* Let a buffer go without writing a copy back. */
 void os_guest_buffer_drop(OsGuestBuffer* buffer);
 void os_guest_buffer_keep(OsGuestBuffer* buffer, OsGuestKept** list);
-OsStatus os_guest_kept_close(OsGuestKept** list);
+int os_guest_kept_close(OsGuestKept** list);
 
 /* A queue receive for a program: the item goes to address, now or when one arrives. */
-OsStatus os_queue_receive_wait_guest(OsQueueHandle queue, uint32_t address, uint32_t timeout_ms);
+int os_queue_receive_wait_guest(OsQueueHandle queue, uint32_t address, uint32_t timeout_ms);
 
 /*
  * Waits for something outside the kernel's objects, named by a key: the
@@ -135,7 +135,7 @@ OsStatus os_queue_receive_wait_guest(OsQueueHandle queue, uint32_t address, uint
  * other waits, it starts in an import between os_guest_begin and
  * os_guest_end.
  */
-OsStatus os_signal_wait(uint32_t key, uint32_t timeout_ms);
+int os_signal_wait(uint32_t key, uint32_t timeout_ms);
 void os_signal_wake(uint32_t key);
 #define OS_SIGNAL_KEY(type, id) (((uint32_t)(type) << 24) | ((id) & 0x00FFFFFFU))
 
@@ -156,7 +156,7 @@ int os_name_is(const char* text, uint32_t length, const char* name);
 /* The current task's WASI arguments; argv[0] is its name when it has none. */
 uint32_t os_guest_args(const char* const** out_argv);
 /* WASI proc_exit: the trap that ends the current task with the code. */
-WmResult os_guest_exit(uint32_t code);
+int os_guest_exit(uint32_t code);
 
 /* Per-task state owned by the ABI layer, released when the task ends. */
 void** os_task_abi_state(OsTaskHandle task);
@@ -187,17 +187,17 @@ typedef struct OsPageImage
     uint32_t count;
     uint32_t bytes;
 } OsPageImage;
-OsStatus os_page_image_save(OsPageImage* image, WmRuntime* runtime, WmInstance* instance, WmResult* out_result);
-OsStatus os_page_image_load(const OsPageImage* image, WmRuntime* runtime, WmInstance* instance, WmResult* out_result);
+int os_page_image_save(OsPageImage* image, WmRuntime* runtime, WmInstance* instance, int* out_result);
+int os_page_image_load(const OsPageImage* image, WmRuntime* runtime, WmInstance* instance, int* out_result);
 void os_page_image_drop(OsPageImage* image);
 /* Each swapped-out task's state, for a page store that leaves (snapshot.c). */
-OsStatus os_swap_images_each(OsStatus (*fn)(OsPageImage* image, void* context), void* context);
+int os_swap_images_each(int (*fn)(OsPageImage* image, void* context), void* context);
 /* The tasks with a frame or state on slots [first, first + count) end with error (snapshot.c). */
-void os_tasks_end_on_slots(uint32_t first, uint32_t count, const char* error);
+void os_tasks_end_on_slots(uint32_t first, uint32_t count, uint32_t reason);
 /* Frames the store has read in the background go to their programs, which go on. */
 void os_page_poll(void);
 /* A task waits for a frame read in the background, from the end of its slice; then it goes on. */
-OsStatus os_page_wait_begin(OsTaskHandle task);
+int os_page_wait_begin(OsTaskHandle task);
 void os_page_wait_end(uint32_t task_id);
 /*
  * The memory of another task, in one block, leaves RAM whole
@@ -244,11 +244,11 @@ int32_t os_abi_child_result(OsTaskExitReason reason, uint32_t code);
 /*
  * Wait for a child of the current task. When it has already ended its result
  * goes to *out_result and it is collected; otherwise a timeout of 0 gives
- * OS_STATUS_TIMEOUT and any other timeout starts a wait whose wakeup delivers
+ * -WM_ETIMEOUT and any other timeout starts a wait whose wakeup delivers
  * the result (os_abi_child_result).
  */
-OsStatus os_child_wait(uint32_t child_id, uint32_t timeout_ms, int32_t* out_result);
-OsStatus os_child_kill(uint32_t child_id);
+int os_child_wait(uint32_t child_id, uint32_t timeout_ms, int32_t* out_result);
+int os_child_kill(uint32_t child_id);
 /* Whether child_id is a living-or-uncollected child of the current task. */
 uint8_t os_child_is_mine(uint32_t child_id);
 uint32_t os_current_parent_id(void);
@@ -266,14 +266,14 @@ OS_HOST_FUNCTION(os_abi_proc_kill);
  * the host are never deleted by guests. A name makes an object findable by
  * other processes.
  */
-OsStatus os_object_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t name_length);
+int os_object_adopt(OsObjectType type, uint32_t id, const char* name, uint32_t name_length);
 uint32_t os_object_find_by_name(OsObjectType type, const char* name, uint32_t name_length);
 void os_object_retain(OsObjectType type, uint32_t id);
 void os_object_release(OsObjectType type, uint32_t id);
 
 /* ---- Timers that count expirations instead of notifying a task ------------ */
 
-OsStatus os_timer_create_counting(OsTimerHandle* out_timer, uint32_t period_ms, uint8_t auto_reload);
+int os_timer_create_counting(OsTimerHandle* out_timer, uint32_t period_ms, uint8_t auto_reload);
 /* Expirations since the last call; resets the count. */
 uint32_t os_timer_take_expirations(OsTimerHandle timer);
 
@@ -282,18 +282,18 @@ uint32_t os_timer_take_expirations(OsTimerHandle timer);
 /*
  * Ready means: a queue holds an item, a semaphore can be taken, an event
  * group has a bit set, a timer has expired, a task has ended. Returns the
- * index of the first ready target in *out_index, OS_STATUS_TIMEOUT, or starts
+ * index of the first ready target in *out_index, -WM_ETIMEOUT, or starts
  * a wait (the calling task blocks; the index is delivered on wakeup).
  */
-OsStatus os_wait_any(const OsWaitTarget* targets, uint32_t count, uint32_t timeout_ms, uint32_t* out_index);
+int os_wait_any(const OsWaitTarget* targets, uint32_t count, uint32_t timeout_ms, uint32_t* out_index);
 uint8_t os_wait_target_ready(const OsWaitTarget* target);
 /* Wake tasks in wait.any whose targets became ready outside the kernel's objects. */
 void os_wait_any_recheck(void);
 
 /* The current task waits for its background transfer (sched.c). */
-OsStatus os_transfer_wait_begin(void);
+int os_transfer_wait_begin(void);
 /* The transfer of task_id ended with status and value; wakes it (sched.c). */
-void os_transfer_wait_end(uint32_t task_id, OsStatus status, uint32_t value);
+void os_transfer_wait_end(uint32_t task_id, int status, uint32_t value);
 /* End every background transfer of task_id now, through the ports' finish. */
 void os_transfer_finish_task(uint32_t task_id);
 
@@ -302,7 +302,7 @@ void os_transfer_finish_task(uint32_t task_id);
 /*
  * The stream os_system_save writes and os_system_restore reads: numbers
  * little-endian, texts as a length and bytes. The first failure sticks:
- * OS_STATUS_INVALID_ARGUMENT marks a stream that does not agree with itself.
+ * -WM_EINVAL marks a stream that does not agree with itself.
  */
 typedef HwSystemStream OsSystemStream;
 void os_system_put32(OsSystemStream* stream, uint32_t value);
@@ -323,33 +323,33 @@ uint32_t os_system_get_max(OsSystemStream* stream, uint32_t max);
 uint32_t os_system_get_bytes(OsSystemStream* stream, void* out, uint32_t max);
 /* A text in the heap, or NULL for none or a stream that failed. */
 char* os_system_get_text(OsSystemStream* stream);
-void os_system_fail(OsSystemStream* stream, OsStatus status);
+void os_system_fail(OsSystemStream* stream, int status);
 /* A driver cannot save now: why, for the last error. */
-void os_system_refuse(OsSystemStream* stream, OsStatus status, const char* why);
+void os_system_refuse(OsSystemStream* stream, int code, uint32_t reason);
 uint8_t os_system_ok(const OsSystemStream* stream);
 
 /*
  * A driver's restore says what became of each device it saved: the device
  * saved as old_id is new_id now, or 0 when it is gone or cannot be set up
- * again (reason, or NULL for "a device it held is gone"). A task holding a
+ * again (reason, or NULL for OS_REASON_DEVICE_GONE). A task holding a
  * device that is gone is not restored.
  */
 void os_system_device(OsSystemStream* stream, const struct HwDriver* driver, uint32_t old_id, uint32_t new_id,
-                      const char* reason);
+                      uint32_t reason);
 /* The id a saved device has now; 0 and why when it is gone. */
 uint32_t os_system_device_id(OsSystemStream* stream, const struct HwDriver* driver, uint32_t old_id,
-                             const char** out_reason);
+                             uint32_t* out_reason);
 
 
 /* A task's handles (abi.c). The interface of a device it holds whose driver cannot save it, or NULL. */
 const char* os_abi_task_device(OsTaskHandle task);
 void os_abi_save_task(OsTaskHandle task, OsSystemStream* stream);
 /* Why the task cannot be restored (a device it held is gone), or NULL. */
-const char* os_abi_restore_task(OsTaskHandle task, OsSystemStream* stream);
+uint32_t os_abi_restore_task(OsTaskHandle task, OsSystemStream* stream);
 /* A task's open files (fs.c): path and position. */
 void os_fs_save_task(uint32_t task_id, OsSystemStream* stream);
 /* Opens them again when apply is set; why one cannot be (the task is lost), or NULL. */
-const char* os_fs_restore_task(uint32_t task_id, OsSystemStream* stream, uint8_t apply);
+uint32_t os_fs_restore_task(uint32_t task_id, OsSystemStream* stream, uint8_t apply);
 
 /* ---- The host's RTOS (decision 15) ------------------------------------------
  * Semaphores, event groups, mutexes, software timers and task notifications
@@ -361,7 +361,7 @@ uint32_t os_queue_get_id(OsQueueHandle queue);
 
 OsQueueHandle os_queue_find_by_id(uint32_t queue_id);
 
-OsStatus os_queue_send_wait(
+int os_queue_send_wait(
     OsQueueHandle queue,
     const void* item,
     uint32_t timeout_ms
@@ -371,13 +371,13 @@ uint32_t os_queue_get_space(OsQueueHandle queue);
 
 uint32_t os_queue_get_item_size(OsQueueHandle queue);
 
-OsStatus os_mutex_set_name(OsMutexHandle mutex, const char* name);
+int os_mutex_set_name(OsMutexHandle mutex, const char* name);
 
-OsStatus os_semaphore_set_name(OsSemaphoreHandle semaphore, const char* name);
+int os_semaphore_set_name(OsSemaphoreHandle semaphore, const char* name);
 
-OsStatus os_event_group_set_name(OsEventGroupHandle event_group, const char* name);
+int os_event_group_set_name(OsEventGroupHandle event_group, const char* name);
 
-OsStatus os_mutex_create(OsMutexHandle* out_mutex);
+int os_mutex_create(OsMutexHandle* out_mutex);
 
 void os_mutex_delete(OsMutexHandle mutex);
 
@@ -385,13 +385,13 @@ uint32_t os_mutex_get_id(OsMutexHandle mutex);
 
 OsMutexHandle os_mutex_find_by_id(uint32_t mutex_id);
 
-OsStatus os_mutex_lock(OsMutexHandle mutex, uint32_t timeout_ms);
+int os_mutex_lock(OsMutexHandle mutex, uint32_t timeout_ms);
 
-OsStatus os_mutex_unlock(OsMutexHandle mutex);
+int os_mutex_unlock(OsMutexHandle mutex);
 
 OsTaskHandle os_mutex_get_owner(OsMutexHandle mutex);
 
-OsStatus os_semaphore_create(
+int os_semaphore_create(
     OsSemaphoreHandle* out_semaphore,
     uint32_t max_count,
     uint32_t initial_count
@@ -403,15 +403,15 @@ uint32_t os_semaphore_get_id(OsSemaphoreHandle semaphore);
 
 OsSemaphoreHandle os_semaphore_find_by_id(uint32_t semaphore_id);
 
-OsStatus os_semaphore_take(OsSemaphoreHandle semaphore, uint32_t timeout_ms);
+int os_semaphore_take(OsSemaphoreHandle semaphore, uint32_t timeout_ms);
 
-OsStatus os_semaphore_give(OsSemaphoreHandle semaphore);
+int os_semaphore_give(OsSemaphoreHandle semaphore);
 
 uint32_t os_semaphore_get_count(OsSemaphoreHandle semaphore);
 
 uint32_t os_semaphore_get_max_count(OsSemaphoreHandle semaphore);
 
-OsStatus os_event_group_create(OsEventGroupHandle* out_event_group);
+int os_event_group_create(OsEventGroupHandle* out_event_group);
 
 void os_event_group_delete(OsEventGroupHandle event_group);
 
@@ -425,7 +425,7 @@ uint32_t os_event_group_set_bits(OsEventGroupHandle event_group, uint32_t bits);
 
 uint32_t os_event_group_clear_bits(OsEventGroupHandle event_group, uint32_t bits);
 
-OsStatus os_event_group_wait_bits(
+int os_event_group_wait_bits(
     OsEventGroupHandle event_group,
     uint32_t bits_to_wait_for,
     uint8_t clear_on_exit,
@@ -438,43 +438,43 @@ OsStatus os_event_group_wait_bits(
  * deadline when it is still in the future. The phase is advanced even when
  * the deadline was missed, matching FreeRTOS vTaskDelayUntil semantics.
  */
-OsStatus os_task_delay_until(
+int os_task_delay_until(
     uint32_t* previous_wake_time_ms,
     uint32_t period_ms
 );
 
-OsStatus os_task_write_snapshot(OsTaskHandle task, OsSnapshotWrite write, void* context);
+int os_task_write_snapshot(OsTaskHandle task, OsSnapshotWrite write, void* context);
 
-OsStatus os_task_read_snapshot(OsTaskHandle task, OsSnapshotRead read, void* context);
+int os_task_read_snapshot(OsTaskHandle task, OsSnapshotRead read, void* context);
 
 /* A background read or write of an added store ended (os_page_read_done and os_page_write_done are the first store's). */
-void os_page_store_done(const OsPageStore* store, uint32_t slot, OsStatus status);
+void os_page_store_done(const OsPageStore* store, uint32_t slot, int status);
 
 /*
  * Write the image of one loaded program that has none, and map it: what
  * the scheduler does when no task is ready and none is due within
  * OS_CODE_QUIET_MS. Writing takes a while (128 ms
  * for CoreMark's on an ESP32), so a host whose tasks are never all waiting
- * calls it where a pause suits it. OS_STATUS_OK: one written;
- * OS_STATUS_NO_READY_TASKS: none waits for one.
+ * calls it where a pause suits it. 0: one written;
+ * -WM_EEMPTY: none waits for one.
  */
-OsStatus os_code_store_write_pending(void);
+int os_code_store_write_pending(void);
 
 uint32_t os_task_get_last_wait_value(OsTaskHandle task);
 
-OsStatus os_task_notify(
+int os_task_notify(
     OsTaskHandle task,
     uint32_t value,
     OsNotifyAction action
 );
 
-OsStatus os_task_notify_wait(
+int os_task_notify_wait(
     uint32_t clear_on_entry,
     uint32_t clear_on_exit,
     uint32_t timeout_ms
 );
 
-OsStatus os_task_notify_take(
+int os_task_notify_take(
     uint8_t clear_count_on_exit,
     uint32_t timeout_ms
 );
@@ -484,7 +484,7 @@ uint32_t os_task_get_notification_value(OsTaskHandle task);
 uint8_t os_task_is_notification_pending(OsTaskHandle task);
 
 /* Timers notify their target task and are deleted when that task exits. */
-OsStatus os_timer_create(
+int os_timer_create(
     OsTimerHandle* out_timer,
     uint32_t period_ms,
     uint8_t auto_reload,
@@ -499,13 +499,13 @@ uint32_t os_timer_get_id(OsTimerHandle timer);
 
 OsTimerHandle os_timer_find_by_id(uint32_t timer_id);
 
-OsStatus os_timer_start(OsTimerHandle timer);
+int os_timer_start(OsTimerHandle timer);
 
-OsStatus os_timer_stop(OsTimerHandle timer);
+int os_timer_stop(OsTimerHandle timer);
 
-OsStatus os_timer_reset(OsTimerHandle timer);
+int os_timer_reset(OsTimerHandle timer);
 
-OsStatus os_timer_change_period(OsTimerHandle timer, uint32_t period_ms);
+int os_timer_change_period(OsTimerHandle timer, uint32_t period_ms);
 
 uint8_t os_timer_is_active(OsTimerHandle timer);
 
@@ -515,6 +515,6 @@ uint32_t os_timer_get_period_ms(OsTimerHandle timer);
  * Feed an absolute monotonic clock: time advances by the difference from the
  * previous call, wrapping at 32 bits. The first call only sets the baseline.
  */
-OsStatus os_update_time_ms(uint32_t now_ms);
+int os_update_time_ms(uint32_t now_ms);
 
 #endif

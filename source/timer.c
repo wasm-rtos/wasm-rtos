@@ -5,7 +5,7 @@
 
 static OsTimerHandle os_timer_allocate(void);
 
-OsStatus os_timer_create(
+int os_timer_create(
     OsTimerHandle* out_timer,
     uint32_t period_ms,
     uint8_t auto_reload,
@@ -21,25 +21,25 @@ OsStatus os_timer_create(
         notify_action < OS_NOTIFY_NO_ACTION ||
         notify_action > OS_NOTIFY_SET_VALUE_WITHOUT_OVERWRITE)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     *out_timer = NULL;
 
     if (!os_task_is_in_list(target_task))
     {
-        return OS_STATUS_TASK_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     if (os_task_is_dead(target_task))
     {
-        return OS_STATUS_TASK_DEAD;
+        return -WM_EDEAD;
     }
 
     timer = os_timer_allocate();
     if (timer == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     timer->period_ms = period_ms;
     timer->target_task = target_task;
@@ -50,7 +50,7 @@ OsStatus os_timer_create(
     os_object_add(OS_OBJECT_TIMER, &timer->object);
     ++g_os.timer_count;
     *out_timer = timer;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 void os_timer_delete(OsTimerHandle timer)
@@ -79,90 +79,90 @@ OsTimerHandle os_timer_find_by_id(uint32_t timer_id)
     return (OsTimerHandle)os_object_get(OS_OBJECT_TIMER, timer_id);
 }
 
-OsStatus os_timer_start(OsTimerHandle timer)
+int os_timer_start(OsTimerHandle timer)
 {
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (timer == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_object_exists(OS_OBJECT_TIMER, timer))
     {
-        return OS_STATUS_TIMER_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
 
     if (!os_object_exists(OS_OBJECT_TIMER, timer))
     {
-        return OS_STATUS_TIMER_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     timer->expiry_tick_ms = g_os.tick_ms + timer->period_ms;
     timer->active = 1U;
     os_clock_rearm();
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_timer_stop(OsTimerHandle timer)
+int os_timer_stop(OsTimerHandle timer)
 {
     if (timer == NULL)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_object_exists(OS_OBJECT_TIMER, timer))
     {
-        return OS_STATUS_TIMER_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     timer->active = 0U;
     timer->expiry_tick_ms = 0U;
     os_clock_rearm();
-    return OS_STATUS_OK;
+    return 0;
 }
 
-OsStatus os_timer_reset(OsTimerHandle timer)
+int os_timer_reset(OsTimerHandle timer)
 {
     return os_timer_start(timer);
 }
 
-OsStatus os_timer_change_period(OsTimerHandle timer, uint32_t period_ms)
+int os_timer_change_period(OsTimerHandle timer, uint32_t period_ms)
 {
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
 
     if (timer == NULL || period_ms == 0U || period_ms > (uint32_t)INT32_MAX)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
 
     if (!os_object_exists(OS_OBJECT_TIMER, timer))
     {
-        return OS_STATUS_TIMER_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     status = os_sync_clock_before_deadline();
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         return status;
     }
 
     if (!os_object_exists(OS_OBJECT_TIMER, timer))
     {
-        return OS_STATUS_TIMER_NOT_FOUND;
+        return -WM_EBADH;
     }
 
     timer->period_ms = period_ms;
     timer->expiry_tick_ms = g_os.tick_ms + period_ms;
     timer->active = 1U;
     os_clock_rearm();
-    return OS_STATUS_OK;
+    return 0;
 }
 
 uint8_t os_timer_is_active(OsTimerHandle timer)
@@ -272,20 +272,20 @@ static void os_process_timers(void)
     }
 }
 
-OsStatus os_timer_create_counting(OsTimerHandle* out_timer, uint32_t period_ms, uint8_t auto_reload)
+int os_timer_create_counting(OsTimerHandle* out_timer, uint32_t period_ms, uint8_t auto_reload)
 {
     OsTimerHandle timer = NULL;
 
     if (out_timer == NULL || period_ms == 0U || period_ms > (uint32_t)INT32_MAX)
     {
-        return OS_STATUS_INVALID_ARGUMENT;
+        return -WM_EINVAL;
     }
     *out_timer = NULL;
 
     timer = os_timer_allocate();
     if (timer == NULL)
     {
-        return OS_STATUS_OUT_OF_MEMORY;
+        return -WM_ENOMEM;
     }
     timer->period_ms = period_ms;
     timer->auto_reload = auto_reload ? 1U : 0U;
@@ -294,7 +294,7 @@ OsStatus os_timer_create_counting(OsTimerHandle* out_timer, uint32_t period_ms, 
     os_object_add(OS_OBJECT_TIMER, &timer->object);
     ++g_os.timer_count;
     *out_timer = timer;
-    return OS_STATUS_OK;
+    return 0;
 }
 
 uint32_t os_timer_take_expirations(OsTimerHandle timer)
@@ -324,7 +324,7 @@ static OS_HOST_FUNCTION(os_abi_timer_create)
     OS_HOST_ARG(uint32_t, period_ms);
     OS_HOST_ARG(uint32_t, flags);
     OsTimerHandle timer = NULL;
-    OsStatus status = OS_STATUS_OK;
+    int status = 0;
     OS_ABI_UNUSED();
 
     if ((flags & ~WR_TIMER_PERIODIC) != 0U)
@@ -332,7 +332,7 @@ static OS_HOST_FUNCTION(os_abi_timer_create)
         OS_HOST_RETURN(-WR_EINVAL);
     }
     status = os_timer_create_counting(&timer, period_ms, (flags & WR_TIMER_PERIODIC) != 0U);
-    if (status != OS_STATUS_OK)
+    if (status != 0)
     {
         OS_HOST_RETURN(hw_abi_error(status));
     }

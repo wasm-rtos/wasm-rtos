@@ -68,6 +68,14 @@ in a decision or a README.
   the devices without the kernel (a host of one's own).
 - **A brick reads only its own switches**; another brick's values come
   through its API (`wm_frame_size()`), never its macros.
+- **One thing, one mechanism.** What several bricks need (memory, errors,
+  time, saving state, what a brick asks of its host) is made once, in the
+  lowest brick they all use, and every brick uses that; no brick keeps a
+  variant of its own. When a second brick needs what one brick has, it
+  moves down and both use it. Two mechanisms stay only where the things
+  really differ, and the reason is written in a decision.
+- **A lower brick knows nothing of an upper one**: no names, codes or
+  concepts of the kernel in the engine or the devices.
 - **What can be added or left out is a part**: a constant structure whose
   first field is its kind, a list of pointers to them; no macros to build
   entries, no `*_add()` calls. Not listed means not linked: 0 bytes.
@@ -146,6 +154,10 @@ in a decision or a README.
 
 ## 4. Changing code
 
+- **Only real gains**: a change is worth making when it is faster beyond
+  the noise, smaller at the same speed, or less and clearer code. No
+  micro-optimization inside the noise, and no chasing a percent or two
+  that register allocation or layout move by themselves.
 - **No-lose first**: a redesign is discussed once, thoroughly; then only
   changes that cost nobody are made. A change that saves memory for one
   system but costs cycles or bytes for another waits.
