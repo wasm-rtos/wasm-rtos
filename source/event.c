@@ -395,7 +395,7 @@ static uint8_t os_event_group_ready(const OsObject* object)
 }
 
 const OsObjectKind os_event_group_kind = {
-    {"event groups", os_objects_attach, NULL}, OS_OBJECT_EVENT_GROUP, {"sync", g_event_calls, (uint32_t)(sizeof(g_event_calls) / sizeof(g_event_calls[0]))},
+    {"event groups", os_objects_attach, NULL, 0}, OS_OBJECT_EVENT_GROUP, {"sync", g_event_calls, (uint32_t)(sizeof(g_event_calls) / sizeof(g_event_calls[0]))},
     os_object_free, os_event_group_remove, os_event_group_ready, NULL, NULL, NULL, NULL, NULL,
 };
 const WmPart os_events = &os_event_group_kind.part_kind;

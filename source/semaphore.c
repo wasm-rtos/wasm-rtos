@@ -295,7 +295,7 @@ static uint8_t os_semaphore_ready(const OsObject* object)
 }
 
 const OsObjectKind os_semaphore_kind = {
-    {"semaphores", os_objects_attach, NULL}, OS_OBJECT_SEMAPHORE, {"sync", g_semaphore_calls, (uint32_t)(sizeof(g_semaphore_calls) / sizeof(g_semaphore_calls[0]))},
+    {"semaphores", os_objects_attach, NULL, 0}, OS_OBJECT_SEMAPHORE, {"sync", g_semaphore_calls, (uint32_t)(sizeof(g_semaphore_calls) / sizeof(g_semaphore_calls[0]))},
     os_object_free, os_semaphore_remove, os_semaphore_ready, NULL, NULL, NULL, NULL, NULL,
 };
 const WmPart os_semaphores = &os_semaphore_kind.part_kind;

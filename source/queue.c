@@ -599,7 +599,7 @@ static uint8_t os_queue_ready(const OsObject* object)
 }
 
 const OsObjectKind os_queue_kind = {
-    {"queues", os_objects_attach, NULL}, OS_OBJECT_QUEUE, {"sync", g_queue_calls, (uint32_t)(sizeof(g_queue_calls) / sizeof(g_queue_calls[0]))},
+    {"queues", os_objects_attach, NULL, 0}, OS_OBJECT_QUEUE, {"sync", g_queue_calls, (uint32_t)(sizeof(g_queue_calls) / sizeof(g_queue_calls[0]))},
     os_queue_free, os_queue_remove, os_queue_ready, NULL, NULL, NULL, NULL, NULL,
 };
 const WmPart os_queues = &os_queue_kind.part_kind;

@@ -333,7 +333,7 @@ static void os_mutex_remove(OsObject* object)
 }
 
 const OsObjectKind os_mutex_kind = {
-    {"mutexes", os_objects_attach, NULL}, OS_OBJECT_MUTEX, {"sync", g_mutex_calls, (uint32_t)(sizeof(g_mutex_calls) / sizeof(g_mutex_calls[0]))},
+    {"mutexes", os_objects_attach, NULL, 0}, OS_OBJECT_MUTEX, {"sync", g_mutex_calls, (uint32_t)(sizeof(g_mutex_calls) / sizeof(g_mutex_calls[0]))},
     os_object_free, os_mutex_remove, NULL, os_release_task_mutexes, NULL, NULL, NULL, os_mutex_inherit,
 };
 const WmPart os_mutexes = &os_mutex_kind.part_kind;
