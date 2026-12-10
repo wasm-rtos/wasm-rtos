@@ -421,7 +421,7 @@ static uint8_t os_timer_holds(OsTaskHandle task)
 }
 
 const OsObjectKind os_timer_kind = {
-    {"timers", os_objects_attach, NULL}, OS_OBJECT_TIMER, {"timer", g_timer_calls, (uint32_t)(sizeof(g_timer_calls) / sizeof(g_timer_calls[0]))},
+    {"timers", os_objects_attach, NULL, 0}, OS_OBJECT_TIMER, {"timer", g_timer_calls, (uint32_t)(sizeof(g_timer_calls) / sizeof(g_timer_calls[0]))},
     os_object_free, os_timer_remove, os_timer_ready, NULL, os_timer_delete_for_task, os_timer_holds, os_process_timers, NULL,
 };
 const WmPart os_timers = &os_timer_kind.part_kind;

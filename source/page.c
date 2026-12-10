@@ -1303,4 +1303,4 @@ static int os_page_store_attach(const WmPart* part)
     return os_part_result(status);
 }
 
-const WmPartKind os_page_store = {"page store", os_page_store_attach, NULL};
+const WmPartKind os_page_store = {"page store", os_page_store_attach, NULL, 0};

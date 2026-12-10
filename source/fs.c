@@ -1747,4 +1747,4 @@ static int os_mount_detach(const WmPart* part)
     return os_part_result(os_fs_unmount(((const OsMount*)part)->path));
 }
 
-const WmPartKind os_mount = {"mount", os_mount_attach, os_mount_detach};
+const WmPartKind os_mount = {"mount", os_mount_attach, os_mount_detach, 0};

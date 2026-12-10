@@ -381,4 +381,4 @@ static int os_code_store_attach(const WmPart* part)
     return os_part_result(os_code_store_add((const OsCodeStore*)part, ((const OsCodeStore*)part)->priority));
 }
 
-const WmPartKind os_code_store = {"code store", os_code_store_attach, NULL};
+const WmPartKind os_code_store = {"code store", os_code_store_attach, NULL, 0};
