@@ -138,6 +138,11 @@ in a decision or a README.
   settled already.
 - **A better design wins over keeping the API**: propose it and make it,
   every host and repository moved with it.
+- **Gains are made in the code, not by compiler flags.** A gain in size
+  or speed is a change to the code, measured with the flags a board
+  already builds with; a flag (`-flto`, `-mcall-prologues`, another `-O`)
+  is the user's choice in their set, never counted as the library's gain
+  nor needed for its budgets.
 
 ## 3. Standards
 
