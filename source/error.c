@@ -67,7 +67,7 @@ void os_task_record_error(OsTaskHandle task)
                                                            : os_failure_text(g_os.last_error.result, g_os.last_error.reason, number));
     if (task->wasm_runtime != NULL)
     {
-        /* The functions the trap was in, innermost first, when the interpreter keeps them. */
+        /* The functions the trap was in, innermost first. */
         WmTraceFrame functions[OS_TRACE_FRAMES];
         uint32_t count = wm_trace(task->wasm_runtime, functions, OS_TRACE_FRAMES);
         const char* separator = " in ";
