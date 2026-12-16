@@ -13,8 +13,6 @@
 
 #include "os_kernel.h"
 
-static OsProgram* g_programs;
-
 static OsProgram* os_program_retain(OsProgram* program)
 {
     ++program->references;
@@ -25,7 +23,7 @@ OsProgram* os_program_find(const uint8_t* bytes, uint32_t size)
 {
     OsProgram* program = NULL;
 
-    for (program = g_programs; program != NULL; program = program->next)
+    for (program = g_os.programs; program != NULL; program = program->next)
     {
         if (program->size == size && memcmp(program->bytes, bytes, size) == 0)
         {
@@ -46,8 +44,8 @@ static int os_program_add(OsProgram* fields, OsProgram** out_program)
     *program = *fields;
     program->references = 1U;
     program->module = NULL;
-    program->next = g_programs;
-    g_programs = program;
+    program->next = g_os.programs;
+    g_os.programs = program;
     *out_program = program;
     return 0;
 }
@@ -106,7 +104,7 @@ int os_program_from_path(const char* path, OsProgram** out_program)
         return status;
     }
     /* Before anything is read whole: a loaded program of the same contents. */
-    for (program = g_programs; program != NULL; program = program->next)
+    for (program = g_os.programs; program != NULL; program = program->next)
     {
         if (program->size == stat.size && os_fs_file_matches(path, program->bytes, program->size))
         {
@@ -132,7 +130,7 @@ int os_program_from_path(const char* path, OsProgram** out_program)
 
 void os_program_release(OsProgram* program)
 {
-    OsProgram** link = &g_programs;
+    OsProgram** link = &g_os.programs;
 
     if (program == NULL || --program->references > 0U)
     {
@@ -185,7 +183,7 @@ int os_program_module_take(OsProgram* program, WmModule** out_module)
 
 OsProgram* os_programs(void)
 {
-    return g_programs;
+    return g_os.programs;
 }
 
 uint32_t os_get_program_count(void)
@@ -193,7 +191,7 @@ uint32_t os_get_program_count(void)
     const OsProgram* program = NULL;
     uint32_t count = 0U;
 
-    for (program = g_programs; program != NULL; program = program->next)
+    for (program = g_os.programs; program != NULL; program = program->next)
     {
         ++count;
     }

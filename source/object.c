@@ -253,8 +253,9 @@ int os_object_set_name(OsObjectType type, uint32_t id, const char* name)
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
 /* os_queues, os_mutexes, …: the part is the kind of object's own part kind, its first field. */
-int os_objects_attach(const WmPart* part)
+int os_objects_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     os_kind_add((const OsObjectKind*)*part);
     return 0;
 }

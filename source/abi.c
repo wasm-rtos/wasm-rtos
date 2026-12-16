@@ -667,7 +667,7 @@ static OS_HOST_FUNCTION(os_abi_absent_quiet)
  * A function of the type the program declares for the import, that reports
  * the call unsupported: -WR_EUNSUPPORTED.
  */
-static int os_abi_absent_function(const WmModule* program, const char* name, WmFunc** out)
+static int os_abi_absent_function(WmEngine* engine, const WmModule* program, const char* name, WmFunc** out)
 {
     static const char letters[] = { 'i', 'I', 'f', 'F' };
     const uint8_t* params = NULL;
@@ -702,9 +702,9 @@ static int os_abi_absent_function(const WmModule* program, const char* name, WmF
     signature[length] = '\0';
     if (result_count != 1U || results[0] != WM_I32)
     {
-        return wm_host_function_shared(signature, os_abi_absent_quiet, out);
+        return wm_host_function_shared_in(engine, signature, os_abi_absent_quiet, out);
     }
-    return wm_host_function_shared(signature, os_abi_absent, out);
+    return wm_host_function_shared_in(engine, signature, os_abi_absent, out);
 }
 
 /*
@@ -714,7 +714,7 @@ static int os_abi_absent_function(const WmModule* program, const char* name, WmF
  * does not have, get calls that report themselves unsupported, made to the
  * type program declares (when program is given).
  */
-static int os_abi_resolve(const WmModule* program, const char* module, uint32_t module_length,
+static int os_abi_resolve(WmEngine* engine, const WmModule* program, const char* module, uint32_t module_length,
                                const char* name, uint32_t name_length, int absent, WmFunc** out)
 {
     const uint32_t prefix_length = (uint32_t)(sizeof(WR_KERNEL_PREFIX) - 1U);
@@ -744,7 +744,7 @@ static int os_abi_resolve(const WmModule* program, const char* module, uint32_t 
         known = 1U;
         if (os_name_is(name, name_length, import->name) && (!kernel || minor >= import->since))
         {
-            return wm_host_function_shared(import->signature, import->function, out);
+            return wm_host_function_shared_in(engine, import->signature, import->function, out);
         }
     }
     /* The calls of the kinds of objects that came in. */
@@ -764,7 +764,7 @@ static int os_abi_resolve(const WmModule* program, const char* module, uint32_t 
         {
             if (os_name_is(name, name_length, abi->calls[call].name) && minor >= abi->calls[call].since)
             {
-                return wm_host_function_shared(abi->calls[call].signature, abi->calls[call].function, out);
+                return wm_host_function_shared_in(engine, abi->calls[call].signature, abi->calls[call].function, out);
             }
         }
     }
@@ -774,7 +774,7 @@ static int os_abi_resolve(const WmModule* program, const char* module, uint32_t 
     }
     if (known)
     {
-        return minor > OS_ABI_VERSION_MINOR ? os_abi_absent_function(program, name, out) : 0;
+        return minor > OS_ABI_VERSION_MINOR ? os_abi_absent_function(engine, program, name, out) : 0;
     }
     /* The devices' interfaces: their library finds the call. */
     {
@@ -782,14 +782,14 @@ static int os_abi_resolve(const WmModule* program, const char* module, uint32_t 
         const HwDriverCall* call = hw_driver_find_call(interface, interface_length, name, name_length, minor, &offered);
         if (call != NULL)
         {
-            return wm_host_function_shared(call->signature, call->function, out);
+            return wm_host_function_shared_in(engine, call->signature, call->function, out);
         }
         if (offered)
         {
-            return minor > OS_ABI_VERSION_MINOR ? os_abi_absent_function(program, name, out) : 0;
+            return minor > OS_ABI_VERSION_MINOR ? os_abi_absent_function(engine, program, name, out) : 0;
         }
     }
-    return os_abi_absent_function(program, name, out);
+    return os_abi_absent_function(engine, program, name, out);
 }
 
 /* The kernel's interfaces and the devices' as a table of imports (decision 20): os_init attaches it first. */

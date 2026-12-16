@@ -2527,3 +2527,45 @@ kernel, to find nothing new.
   a hardware wakeup in the same millisecond rearms the same deadline
   (fails without the rearm in `os_clock_wakeup`).
 - Board checks: ESP32 27/27, Black Pill 25/25, nothing leaked.
+
+## 25. Kernel state grouped by owner
+
+**Proposed.** Keep the selected clock and output ports together as
+`OsPorts`, alongside `OsState`, which owns scheduler and task state.
+The port pointers use empty defaults, so they stay in initialized storage
+separate from the zero-initialized kernel state. File and code stores
+hold their state in structures. The optional list of pending code
+images stays separate from the code store slots: joining them kept
+an unused pointer in the Black Pill firmware.
+
+### Measured
+
+These builds pair the kernel at `84f9416` and VM at `d075325` before and
+after grouping state. Firmware builds used the existing board test sets
+and compiler flags.
+
+| Test firmware | Flash before → after | Static RAM before → after |
+|---|---:|---:|
+| ESP32 | 453,768 → 453,404 bytes | 32,036 → 32,036 bytes |
+| Black Pill | 208,088 → 207,744 bytes | 121,144 → 121,144 bytes |
+
+Host kernel tests passed 94/94 in the normal and all-paged builds,
+and 92/92 in the sanitizer build (the two usual exclusions from
+`tools/check.sh`). Board run times are pending.
+
+## 26. Programs, profiling and paging descriptors follow their owners
+
+The kernel state contains the shared program list and the active
+profiling hooks. The optional profiling code holds the profile
+pointer and passes its address as the VM clock callback context.
+Profile setup propagates a failure to attach the VM part.
+
+A paging session owns its pager and frame-pool descriptors. Each
+compressed store part has its own descriptor in the page registry.
+The registry releases that descriptor on removal or shutdown. A
+region already installed as a store cannot be initialized again.
+Detaching a primary page store while its session is in use is refused.
+
+The host tests exercise the existing paging and profiling paths. A
+focused check uses two compressed regions, rolls their parts back on a
+later failure and attaches them again.

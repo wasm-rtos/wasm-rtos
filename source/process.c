@@ -443,12 +443,13 @@ uint32_t os_current_parent_id(void)
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static int os_processes_attach(const WmPart* part)
+static int os_processes_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     (void)part;
     os_processes_add();
     return 0;
 }
 
-static const WmPartKind os_processes_kind = {"processes", os_processes_attach, NULL, 0};
+static const WmPartKind os_processes_kind = {"processes", os_processes_attach, NULL, 0, 1};
 const WmPart os_processes = &os_processes_kind;

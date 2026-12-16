@@ -53,9 +53,14 @@ typedef struct OsFsProcess
     struct OsFsProcess* next;
 } OsFsProcess;
 
-static OsFsMount g_mounts[OS_FS_MAX_MOUNTS];
-static uint32_t g_mount_count;
-static OsFsProcess* g_processes;
+typedef struct OsFsState
+{
+    OsFsMount mounts[OS_FS_MAX_MOUNTS];
+    uint32_t mount_count;
+    OsFsProcess* processes;
+} OsFsState;
+
+static OsFsState fs_state;
 
 /* ---------------------------------------------------------------------------
  * Paths and mounts
@@ -170,9 +175,9 @@ static OsFsMount* os_fs_find_mount(const char* path, const char** relative)
     OsFsMount* best = NULL;
     uint32_t index = 0U;
 
-    for (index = 0U; index < g_mount_count; ++index)
+    for (index = 0U; index < fs_state.mount_count; ++index)
     {
-        OsFsMount* mount = &g_mounts[index];
+        OsFsMount* mount = &fs_state.mounts[index];
         uint32_t length = mount->path_length;
         uint8_t covers = 0U;
 
@@ -210,12 +215,12 @@ static uint8_t os_fs_has_mount_below(const char* path)
     uint32_t path_length = (uint32_t)strlen(path);
     uint32_t index = 0U;
 
-    for (index = 0U; index < g_mount_count; ++index)
+    for (index = 0U; index < fs_state.mount_count; ++index)
     {
-        const char* mount_path = g_mounts[index].path;
+        const char* mount_path = fs_state.mounts[index].path;
         if (path_length == 1U)
         {
-            if (g_mounts[index].path_length > 1U)
+            if (fs_state.mounts[index].path_length > 1U)
             {
                 return 1U;
             }
@@ -235,12 +240,12 @@ static const char* os_fs_mount_child(const char* path, uint32_t child_index)
     uint32_t index = 0U;
     uint32_t found = 0U;
 
-    for (index = 0U; index < g_mount_count; ++index)
+    for (index = 0U; index < fs_state.mount_count; ++index)
     {
-        const char* mount_path = g_mounts[index].path;
+        const char* mount_path = fs_state.mounts[index].path;
         const char* rest = NULL;
 
-        if (g_mounts[index].path_length <= 1U)
+        if (fs_state.mounts[index].path_length <= 1U)
         {
             continue;
         }
@@ -290,24 +295,24 @@ int os_fs_mount(const char* path, const OsFsDriver* driver, void* context)
         return status;
     }
 
-    for (index = 0U; index < g_mount_count; ++index)
+    for (index = 0U; index < fs_state.mount_count; ++index)
     {
-        if (strcmp(g_mounts[index].path, normalized) == 0)
+        if (strcmp(fs_state.mounts[index].path, normalized) == 0)
         {
             return -WM_EBUSY;
         }
     }
-    if (g_mount_count >= OS_FS_MAX_MOUNTS)
+    if (fs_state.mount_count >= OS_FS_MAX_MOUNTS)
     {
         return -WM_ELIMIT;
     }
 
-    memcpy(g_mounts[g_mount_count].path, normalized, strlen(normalized) + 1U);
-    g_mounts[g_mount_count].path_length = (uint32_t)strlen(normalized);
-    g_mounts[g_mount_count].driver = driver;
-    g_mounts[g_mount_count].context = context;
-    g_mounts[g_mount_count].image_count = 0U;
-    ++g_mount_count;
+    memcpy(fs_state.mounts[fs_state.mount_count].path, normalized, strlen(normalized) + 1U);
+    fs_state.mounts[fs_state.mount_count].path_length = (uint32_t)strlen(normalized);
+    fs_state.mounts[fs_state.mount_count].driver = driver;
+    fs_state.mounts[fs_state.mount_count].context = context;
+    fs_state.mounts[fs_state.mount_count].image_count = 0U;
+    ++fs_state.mount_count;
     g_os.fs = &g_fs_hooks;
     return 0;
 }
@@ -323,32 +328,32 @@ int os_fs_unmount(const char* path)
         return -WM_EINVAL;
     }
 
-    for (index = 0U; index < g_mount_count; ++index)
+    for (index = 0U; index < fs_state.mount_count; ++index)
     {
-        if (strcmp(g_mounts[index].path, normalized) == 0)
+        if (strcmp(fs_state.mounts[index].path, normalized) == 0)
         {
             OsFsProcess* process = NULL;
-            if (g_mounts[index].image_count > 0U)
+            if (fs_state.mounts[index].image_count > 0U)
             {
                 return -WM_EBUSY;
             }
-            for (process = g_processes; process != NULL; process = process->next)
+            for (process = fs_state.processes; process != NULL; process = process->next)
             {
                 uint32_t file_index = 0U;
                 for (file_index = 0U; file_index < OS_FS_MAX_FILES; ++file_index)
                 {
                     if (process->files[file_index].used &&
-                        process->files[file_index].context == g_mounts[index].context &&
-                        process->files[file_index].driver == g_mounts[index].driver)
+                        process->files[file_index].context == fs_state.mounts[index].context &&
+                        process->files[file_index].driver == fs_state.mounts[index].driver)
                     {
                         return -WM_EBUSY;
                     }
                 }
             }
 
-            memmove(&g_mounts[index], &g_mounts[index + 1U],
-                    (g_mount_count - index - 1U) * sizeof(g_mounts[0]));
-            --g_mount_count;
+            memmove(&fs_state.mounts[index], &fs_state.mounts[index + 1U],
+                    (fs_state.mount_count - index - 1U) * sizeof(fs_state.mounts[0]));
+            --fs_state.mount_count;
             return 0;
         }
     }
@@ -605,13 +610,13 @@ void os_fs_image_close(OsFsImage* image)
 
     if (image->driver != NULL)
     {
-        for (index = 0U; index < g_mount_count; ++index)
+        for (index = 0U; index < fs_state.mount_count; ++index)
         {
-            if (g_mounts[index].driver == image->driver &&
-                g_mounts[index].context == image->context &&
-                g_mounts[index].image_count > 0U)
+            if (fs_state.mounts[index].driver == image->driver &&
+                fs_state.mounts[index].context == image->context &&
+                fs_state.mounts[index].image_count > 0U)
             {
-                --g_mounts[index].image_count;
+                --fs_state.mounts[index].image_count;
                 break;
             }
         }
@@ -680,7 +685,7 @@ static OsFsProcess* os_fs_find_process(uint32_t task_id, uint8_t create)
 {
     OsFsProcess* process = NULL;
 
-    for (process = g_processes; process != NULL; process = process->next)
+    for (process = fs_state.processes; process != NULL; process = process->next)
     {
         if (process->task_id == task_id)
         {
@@ -699,8 +704,8 @@ static OsFsProcess* os_fs_find_process(uint32_t task_id, uint8_t create)
         return NULL;
     }
     process->task_id = task_id;
-    process->next = g_processes;
-    g_processes = process;
+    process->next = fs_state.processes;
+    fs_state.processes = process;
     return process;
 }
 
@@ -720,7 +725,7 @@ static void os_fs_close_file(OsFsOpenFile* file)
 
 void os_fs_release_task(uint32_t task_id)
 {
-    OsFsProcess** link = &g_processes;
+    OsFsProcess** link = &fs_state.processes;
 
     while (*link != NULL)
     {
@@ -742,11 +747,11 @@ void os_fs_release_task(uint32_t task_id)
 
 void os_fs_shutdown(void)
 {
-    while (g_processes != NULL)
+    while (fs_state.processes != NULL)
     {
-        os_fs_release_task(g_processes->task_id);
+        os_fs_release_task(fs_state.processes->task_id);
     }
-    g_mount_count = 0U;
+    fs_state.mount_count = 0U;
 }
 
 void os_fs_save_task(uint32_t task_id, OsSystemStream* stream)
@@ -1736,15 +1741,17 @@ int os_fs_resolve_wasi(const char* module, uint32_t module_length, const char* n
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static int os_mount_attach(const WmPart* part)
+static int os_mount_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     const OsMount* mount = (const OsMount*)part;
     return os_part_result(os_fs_mount(mount->path, mount->driver, mount->context));
 }
 
-static int os_mount_detach(const WmPart* part)
+static int os_mount_detach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     return os_part_result(os_fs_unmount(((const OsMount*)part)->path));
 }
 
-const WmPartKind os_mount = {"mount", os_mount_attach, os_mount_detach, 0};
+const WmPartKind os_mount = {"mount", os_mount_attach, os_mount_detach, 0, 1};
