@@ -95,9 +95,10 @@ typedef struct OsPageStoreEntry
     uint8_t present;
     /* Being removed: no frame goes to it. */
     uint8_t leaving;
+    uint8_t owns_descriptor;
 } OsPageStoreEntry;
 
-static struct
+typedef struct OsPageState
 {
     OsPageStoreEntry entries[OS_PAGE_MAX_STORES];
     /* The first slot a store added next gets. */
@@ -118,9 +119,13 @@ static struct
     uint32_t writes;
     /* A slot whose background read failed: the next read of it is made at once. */
     uint32_t failed_slot;
-    /* The frame pool, when the kernel took it from the heap. */
+    WmFramePool frame_pool;
+    WmPager pager;
+    /* The pool's backing region when it was allocated by the kernel. */
     void* pool;
-} g_page;
+} OsPageState;
+
+static OsPageState g_page;
 
 /* Not exhaustion (EIO): dropping the code cache and trying again would not bring the frame back. */
 
@@ -752,9 +757,8 @@ static const OsPageHooks g_page_hooks = {
     os_swap_discard, os_page_shutdown,
 };
 
-/* Where the pool of the first store's RAM is, for the engine (filled when paging comes on). */
-static WmFramePool g_frame_pool = {&wm_frame_pool, NULL, 0U};
-static WmPager os_pager = {&wm_pager, NULL, os_page_reserve, os_page_room, os_page_write, os_page_read, os_page_drop, NULL, NULL, NULL, os_page_block};
+/* Base pager descriptor. Each paging session enables its own background callbacks. */
+static const WmPager page_pager = {&wm_pager, NULL, os_page_reserve, os_page_room, os_page_write, os_page_read, os_page_drop, NULL, NULL, NULL, os_page_block};
 
 uint32_t os_page_ram_bytes(const OsPageStore* store)
 {
@@ -778,9 +782,9 @@ static void os_page_set_background(void)
         reads |= (uint8_t)(entry->present && entry->key->read_start != NULL);
         writes |= (uint8_t)(entry->present && entry->key->write_start != NULL);
     }
-    os_pager.read_start = reads ? os_page_read_start : NULL;
-    os_pager.write_start = writes ? os_page_write_start : NULL;
-    os_pager.finish = reads || writes ? os_page_finish : NULL;
+    g_page.pager.read_start = reads ? os_page_read_start : NULL;
+    g_page.pager.write_start = writes ? os_page_write_start : NULL;
+    g_page.pager.finish = reads || writes ? os_page_finish : NULL;
 }
 
 static int os_page_check(const OsPageStore* store)
@@ -794,7 +798,7 @@ static int os_page_check(const OsPageStore* store)
 }
 
 /* A store in a free entry, its slots after all the others'. */
-static int os_page_entry_add(const OsPageStore* store, uint32_t priority)
+static int os_page_entry_add(const OsPageStore* store, uint32_t priority, uint8_t owns_descriptor)
 {
     uint32_t i = 0U;
     uint32_t* used = NULL;
@@ -817,6 +821,7 @@ static int os_page_entry_add(const OsPageStore* store, uint32_t priority)
     g_page.entries[i].first = g_page.next_first;
     g_page.entries[i].used = used;
     g_page.entries[i].present = 1U;
+    g_page.entries[i].owns_descriptor = owns_descriptor;
     g_page.next_first += store->slots;
     os_page_set_background();
     return 0;
@@ -826,6 +831,10 @@ static void os_page_entry_forget(OsPageStoreEntry* entry)
 {
     g_page.stored -= entry->used_count;
     free(entry->used);
+    if (entry->owns_descriptor)
+    {
+        free((void*)entry->key);
+    }
     memset(entry, 0, sizeof(*entry));
     os_page_set_background();
 }
@@ -847,6 +856,7 @@ int os_page_store_set(const OsPageStore* store)
     {
         return 0;
     }
+    g_page.pager = page_pager;
     /* The frames in RAM, one region set aside now: they never cut up the heap (vm decision 6). */
     if (store->ram_frames != 0U && store->ram == NULL)
     {
@@ -856,7 +866,7 @@ int os_page_store_set(const OsPageStore* store)
             return -WM_ENOMEM;
         }
     }
-    status = os_page_entry_add(store, 0U);
+    status = os_page_entry_add(store, 0U, 0U);
     if (status != 0)
     {
         free(g_page.pool);
@@ -866,17 +876,18 @@ int os_page_store_set(const OsPageStore* store)
     /* The engine's pager and frame pool, as parts it detaches at shutdown (wm.h). */
     if (store->ram_frames != 0U)
     {
-        g_frame_pool.memory = store->ram != NULL ? (uint8_t*)store->ram : (uint8_t*)g_page.pool;
-        g_frame_pool.frames = os_page_ram_bytes(store) / wm_frame_size();
-        if (wm_part_attach(&g_frame_pool.part) != 0)
+        g_page.frame_pool.part = &wm_frame_pool;
+        g_page.frame_pool.memory = store->ram != NULL ? (uint8_t*)store->ram : (uint8_t*)g_page.pool;
+        g_page.frame_pool.frames = os_page_ram_bytes(store) / wm_frame_size();
+        if (wm_part_attach(&g_page.frame_pool.part) != 0)
         {
             os_page_shutdown();
             return -WM_ENOMEM;
         }
     }
-    if (wm_part_attach(&os_pager.part) != 0)
+    if (wm_part_attach(&g_page.pager.part) != 0)
     {
-        (void)wm_part_detach(&g_frame_pool.part);
+        (void)wm_part_detach(&g_page.frame_pool.part);
         os_page_shutdown();
         return -WM_ENOMEM;
     }
@@ -888,7 +899,7 @@ int os_page_store_set(const OsPageStore* store)
     return 0;
 }
 
-int os_page_store_add(const OsPageStore* store, uint32_t priority)
+static int os_page_add(const OsPageStore* store, uint32_t priority, uint8_t owns_descriptor)
 {
     if (!g_page.on)
     {
@@ -902,7 +913,39 @@ int os_page_store_add(const OsPageStore* store, uint32_t priority)
     {
         return -WM_EBUSY;
     }
-    return os_page_entry_add(store, priority);
+    return os_page_entry_add(store, priority, owns_descriptor);
+}
+
+int os_page_store_add(const OsPageStore* store, uint32_t priority) { return os_page_add(store, priority, 0U); }
+
+int os_page_store_add_owned(OsOwnedPageStore* store, uint32_t priority)
+{
+    return os_page_add(&store->store, priority, 1U);
+}
+
+const OsPageStore* os_page_store_for_context(const void* context)
+{
+    for (uint32_t i = 0U; i < OS_PAGE_MAX_STORES; ++i)
+    {
+        if (g_page.entries[i].present && g_page.entries[i].key->context == context)
+        {
+            return g_page.entries[i].key;
+        }
+    }
+    return NULL;
+}
+
+const OsPageStore* os_page_store_for_part(const WmPart* owner)
+{
+    for (uint32_t i = 0U; i < OS_PAGE_MAX_STORES; ++i)
+    {
+        const OsPageStoreEntry* entry = &g_page.entries[i];
+        if (entry->present && entry->owns_descriptor && ((const OsOwnedPageStore*)entry->key)->owner == owner)
+        {
+            return entry->key;
+        }
+    }
+    return NULL;
 }
 
 int os_page_store_priority(const OsPageStore* store, uint32_t priority)
@@ -1271,12 +1314,16 @@ void os_page_shutdown(void)
 
     if (g_page.on)
     {
-        (void)wm_part_detach(&os_pager.part);
-        (void)wm_part_detach(&g_frame_pool.part);
+        (void)wm_part_detach(&g_page.pager.part);
+        (void)wm_part_detach(&g_page.frame_pool.part);
     }
     for (i = 0U; i < OS_PAGE_MAX_STORES; ++i)
     {
         free(g_page.entries[i].used);
+        if (g_page.entries[i].owns_descriptor)
+        {
+            free((void*)g_page.entries[i].key);
+        }
     }
     free(g_page.pool);
     memset(&g_page, 0, sizeof(g_page));
@@ -1286,8 +1333,9 @@ void os_page_shutdown(void)
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
 /* The first store listed turns paging on and gives the RAM budget; those after it add slots. */
-static int os_page_store_attach(const WmPart* part)
+static int os_page_store_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     const OsPageStore* store = (const OsPageStore*)part;
     int status = 0;
 
@@ -1303,4 +1351,32 @@ static int os_page_store_attach(const WmPart* part)
     return os_part_result(status);
 }
 
-const WmPartKind os_page_store = {"page store", os_page_store_attach, NULL, 0};
+static int os_page_store_detach(WmEngine* engine, const WmPart* part)
+{
+    (void)engine;
+    const OsPageStoreEntry* entry = os_page_entry_named((const OsPageStore*)part);
+    if (entry == NULL)
+    {
+        return 0;
+    }
+    if (entry->first != 0U)
+    {
+        return os_part_result(os_page_store_remove(entry->key));
+    }
+    /* The first store supplies the whole paging session and its RAM budget. */
+    if (os_get_task_count() != 0U || wm_memory_next(NULL) != NULL || wm_pager_resident() != 0U)
+    {
+        return os_part_result(-WM_EBUSY);
+    }
+    for (uint32_t i = 0U; i < OS_PAGE_MAX_STORES; ++i)
+    {
+        if (g_page.entries[i].present && &g_page.entries[i] != entry)
+        {
+            return os_part_result(-WM_EBUSY);
+        }
+    }
+    os_page_shutdown();
+    return 0;
+}
+
+const WmPartKind os_page_store = {"page store", os_page_store_attach, os_page_store_detach, 0, 1};

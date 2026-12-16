@@ -238,7 +238,7 @@ typedef struct OsObjectKind
     /* Priorities on top of the base ones (mutexes: their owners inherit their waiters'). */
     void (*inherit)(void);
 } OsObjectKind;
-int os_objects_attach(const WmPart* part);
+int os_objects_attach(WmEngine* engine, const WmPart* part);
 extern const OsObjectKind os_queue_kind, os_mutex_kind, os_semaphore_kind, os_event_group_kind, os_timer_kind;
 
 #define OS_KIND(type) g_os.kinds[(type) - OS_OBJECT_QUEUE]
@@ -345,6 +345,8 @@ typedef struct OsState
     const OsProcessHooks* proc;
     /* Profiling, once added (decision 22): an import linked, a slice run. */
     const struct OsProfileHooks* profile;
+    /* The programs shared by this kernel's processes. */
+    OsProgram* programs;
     const OsLoader* loaders[OS_MAX_LOADERS];
     uint32_t loader_count;
     uint32_t tick_ms;
@@ -585,6 +587,15 @@ void os_processes_add(void);
 int os_profile_add(OsProfile* profile);
 int os_page_store_set(const OsPageStore* store);
 int os_page_store_add(const OsPageStore* store, uint32_t priority);
+typedef struct OsOwnedPageStore
+{
+    OsPageStore store;
+    const WmPart* owner;
+} OsOwnedPageStore;
+/* The page registry takes the descriptor on success. */
+int os_page_store_add_owned(OsOwnedPageStore* store, uint32_t priority);
+const OsPageStore* os_page_store_for_context(const void* context);
+const OsPageStore* os_page_store_for_part(const WmPart* owner);
 int os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
 int os_code_store_add(const OsCodeStore* store, uint32_t priority);
 int os_output_port_set(const OsOutputPort* port);
@@ -597,8 +608,15 @@ extern const OsFsDriver os_fs_tar_driver;
 
 /* ---- os.c: the kernel's start and the imports programs link to ------------------------------------------- */
 extern OsState g_os;
-/* The clock port listed (it stays while attached), or an empty one: never NULL (sched.c). */
-extern const OsClockPort* g_clock_port;
+/* The attached ports, or their empty defaults. */
+typedef struct OsPorts
+{
+    const OsClockPort* clock;
+    const OsOutputPort* output;
+} OsPorts;
+
+extern OsPorts os_ports;
+extern const OsClockPort os_no_clock_port;
 int os_resolve_import(void* context, const char* module, uint32_t module_length, const char* name,
                            uint32_t name_length, uint8_t kind, WmExtern* out);
 int os_loader_host_import(void* context, const WmModule* importing, const char* module, uint32_t module_length,

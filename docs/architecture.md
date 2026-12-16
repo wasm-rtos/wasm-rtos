@@ -74,6 +74,24 @@ only the ready-made ones.
 | `parts.c` | ready-made parts: every kind of object as one (`os_all_objects`) |
 | `hw_host.c` | the two kernel calls the devices know by other names |
 
+## Kernel state
+
+`OsState` holds tasks, objects, scheduler state and the optional service
+hooks. `OsPorts` holds the selected clock and output implementations. The
+two port pointers start at empty implementations, keeping the rest of
+the kernel state zero initialized. The file system, code stores and page
+stores have their own state structures in their respective files.
+
+This state is the host's one kernel, on the default engine: tasks make
+their stores with `wm_store_new`, failures keep their reason there, and
+`os_shutdown` detaches the default engine's parts. Every kind of part of
+the kernel is marked `default_engine` (wasm-rtos-vm decision 67), so
+another engine refuses it before it changes this state. A clock or a
+loader is refused before `os_init` (`OS_REASON_NOT_STARTED`): `os_init`
+would otherwise run inside its attach, detaching the parts of the call
+in progress. Several kernels on one host would need contexts of their
+own per engine; nothing asks for that yet.
+
 ## A program starts
 
 1. `os_task_create` (`task.c`) makes the task; `os_read_app_metadata`

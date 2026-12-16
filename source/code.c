@@ -46,10 +46,15 @@ typedef struct OsCodeModule
     uint8_t crc_known;
 } OsCodeModule;
 
-static OsCodeStoreSlot g_code_stores[OS_CODE_MAX_STORES];
-static uint32_t g_code_store_count;
-/* The modules that want an image, until it is written or they are freed. */
-static OsCodeModule* g_code_wanted;
+typedef struct OsCodeState
+{
+    OsCodeStoreSlot stores[OS_CODE_MAX_STORES];
+    uint32_t store_count;
+} OsCodeState;
+
+static OsCodeState code_state;
+/* Kept separately so builds without the work of writing images omit the queue. */
+static OsCodeModule* code_wanted;
 
 static void os_code_loaded(void* context, WmModule* module, const uint8_t* bytes, uint32_t size);
 static void os_code_freed(void* context, WmModule* module);
@@ -66,11 +71,11 @@ static uint32_t os_code_align(const OsCodeStore* store, uint32_t offset)
 
 static OsCodeStoreSlot* os_code_slot(const OsCodeStore* store)
 {
-    for (uint32_t i = 0U; i < g_code_store_count; ++i)
+    for (uint32_t i = 0U; i < code_state.store_count; ++i)
     {
-        if (g_code_stores[i].store == store)
+        if (code_state.stores[i].store == store)
         {
-            return &g_code_stores[i];
+            return &code_state.stores[i];
         }
     }
     return NULL;
@@ -119,7 +124,7 @@ int os_code_store_add(const OsCodeStore* store, uint32_t priority)
     {
         return -WM_EINVAL;
     }
-    if (g_code_store_count == OS_CODE_MAX_STORES)
+    if (code_state.store_count == OS_CODE_MAX_STORES)
     {
         return -WM_ENOMEM;
     }
@@ -128,7 +133,7 @@ int os_code_store_add(const OsCodeStore* store, uint32_t priority)
     {
         return -WM_EUNSUPPORTED;
     }
-    slot = &g_code_stores[g_code_store_count];
+    slot = &code_state.stores[code_state.store_count];
     memset(slot, 0, sizeof(*slot));
     slot->store = store;
     slot->priority = priority;
@@ -154,11 +159,11 @@ int os_code_store_add(const OsCodeStore* store, uint32_t priority)
         slot->images = 0U;
     }
     /* The first store has the engine tell it of every module. */
-    if (g_code_store_count == 0U && wm_part_attach(&g_code_images.part) != 0)
+    if (code_state.store_count == 0U && wm_part_attach(&g_code_images.part) != 0)
     {
         return -WM_ENOMEM;
     }
-    ++g_code_store_count;
+    ++code_state.store_count;
     g_os.code = &g_code_hooks;
     return 0;
 }
@@ -212,17 +217,17 @@ static uint32_t os_code_crc(OsCodeModule* code)
 /* Stores by priority, the highest first. */
 static uint32_t os_code_by_priority(OsCodeStoreSlot** out)
 {
-    for (uint32_t i = 0U; i < g_code_store_count; ++i)
+    for (uint32_t i = 0U; i < code_state.store_count; ++i)
     {
         uint32_t at = i;
-        while (at > 0U && out[at - 1U]->priority < g_code_stores[i].priority)
+        while (at > 0U && out[at - 1U]->priority < code_state.stores[i].priority)
         {
             out[at] = out[at - 1U];
             --at;
         }
-        out[at] = &g_code_stores[i];
+        out[at] = &code_state.stores[i];
     }
-    return g_code_store_count;
+    return code_state.store_count;
 }
 
 /* Map the module's image from the stores, by priority: 1 if one maps. */
@@ -261,8 +266,8 @@ static void os_code_loaded(void* context, WmModule* module, const uint8_t* bytes
         return;
     }
     *wanted = code;
-    wanted->next = g_code_wanted;
-    g_code_wanted = wanted;
+    wanted->next = code_wanted;
+    code_wanted = wanted;
 }
 
 /* Unlinked from the modules that want an image, and freed. */
@@ -276,7 +281,7 @@ static void os_code_forget(OsCodeModule** at)
 static void os_code_freed(void* context, WmModule* module)
 {
     (void)context;
-    for (OsCodeModule** at = &g_code_wanted; *at != NULL; at = &(*at)->next)
+    for (OsCodeModule** at = &code_wanted; *at != NULL; at = &(*at)->next)
     {
         if ((*at)->module == module)
         {
@@ -349,7 +354,7 @@ static void os_code_write_image(OsCodeModule* code)
 /* One image written: of a module that runs predecoded, which is known once its first instance is made. */
 int os_code_store_write_pending(void)
 {
-    for (OsCodeModule** at = &g_code_wanted; *at != NULL; at = &(*at)->next)
+    for (OsCodeModule** at = &code_wanted; *at != NULL; at = &(*at)->next)
     {
         if (wm_module_predecoded((*at)->module) == 0)
         {
@@ -365,20 +370,21 @@ int os_code_store_write_pending(void)
 static void os_code_shutdown(void)
 {
     (void)wm_part_detach(&g_code_images.part);
-    while (g_code_wanted != NULL)
+    while (code_wanted != NULL)
     {
-        os_code_forget(&g_code_wanted);
+        os_code_forget(&code_wanted);
     }
-    memset(g_code_stores, 0, sizeof(g_code_stores));
-    g_code_store_count = 0U;
+    memset(code_state.stores, 0, sizeof(code_state.stores));
+    code_state.store_count = 0U;
     g_os.code = NULL;
 }
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static int os_code_store_attach(const WmPart* part)
+static int os_code_store_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     return os_part_result(os_code_store_add((const OsCodeStore*)part, ((const OsCodeStore*)part)->priority));
 }
 
-const WmPartKind os_code_store = {"code store", os_code_store_attach, NULL, 0};
+const WmPartKind os_code_store = {"code store", os_code_store_attach, NULL, 0, 1};

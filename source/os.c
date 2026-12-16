@@ -19,10 +19,10 @@ int os_name_is(const char* text, uint32_t length, const char* name)
 }
 
 OsState g_os;
-/* No port: every function NULL, as a port cleared to zeros was. */
+/* Empty ports supply no callbacks. The pointers themselves are never NULL. */
+const OsClockPort os_no_clock_port;
 static const OsOutputPort os_no_output_port;
-/* The output port listed (it stays while attached), or the empty one: never NULL. */
-static const OsOutputPort* g_output_port = &os_no_output_port;
+OsPorts os_ports = {.clock = &os_no_clock_port, .output = &os_no_output_port};
 
 uint32_t os_guest_args(const char* const** out_argv)
 {
@@ -80,9 +80,9 @@ void os_shutdown(void)
 {
     OsTaskHandle task = g_os.task_list;
 
-    if (g_os.clock_wakeup_armed && g_clock_port->cancel_wakeup != NULL)
+    if (g_os.clock_wakeup_armed && os_ports.clock->cancel_wakeup != NULL)
     {
-        g_clock_port->cancel_wakeup(g_clock_port->context);
+        os_ports.clock->cancel_wakeup(os_ports.clock->context);
     }
 
     /* Out of the list before it goes: releasing its handles may delete an object, which looks at the others. */
@@ -120,7 +120,7 @@ void os_shutdown(void)
 
     memset(&g_os, 0, sizeof(g_os));
     os_clock_port_clear();
-    g_output_port = &os_no_output_port;
+    os_ports.output = &os_no_output_port;
 }
 
 
@@ -129,14 +129,6 @@ int os_loader_add(const OsLoader* loader)
     if (loader == NULL || loader->build == NULL || loader->free == NULL)
     {
         return -WM_EINVAL;
-    }
-    if (!g_os.initialized)
-    {
-        int status = os_init(NULL, 0U);
-        if (status != 0)
-        {
-            return status;
-        }
     }
     if (g_os.loader_count >= OS_MAX_LOADERS)
     {
@@ -194,14 +186,14 @@ int os_output_port_set(const OsOutputPort* port)
 {
     if (port == NULL)
     {
-        g_output_port = &os_no_output_port;
+        os_ports.output = &os_no_output_port;
         return 0;
     }
     if (port->write == NULL)
     {
         return -WM_EINVAL;
     }
-    g_output_port = port;
+    os_ports.output = port;
     return 0;
 }
 
@@ -211,10 +203,10 @@ void os_output_write(uint32_t fd, const void* data, uint32_t size)
     {
         return;
     }
-    if (g_output_port->write != NULL)
+    if (os_ports.output->write != NULL)
     {
         uint32_t task_id = g_os.current_task != NULL ? g_os.current_task->id : 0U;
-        g_output_port->write(g_output_port->context, task_id, fd, data, size);
+        os_ports.output->write(os_ports.output->context, task_id, fd, data, size);
         return;
     }
     {
@@ -261,7 +253,7 @@ static const WmWasiHost g_os_wasi_host =
  * interpreter's, shared by every task and charged to none; asked last
  * (absent), ENOSYS for any other WASI call.
  */
-static int os_wasi_find(const WmModule* program, const char* module, uint32_t module_length,
+static int os_wasi_find(WmEngine* engine, const WmModule* program, const char* module, uint32_t module_length,
                              const char* name, uint32_t name_length, int absent, WmFunc** out)
 {
     if (absent)
@@ -276,7 +268,7 @@ static int os_wasi_find(const WmModule* program, const char* module, uint32_t mo
             return result;
         }
     }
-    return wm_wasi_resolve(&g_os_wasi_host, module, module_length, name, name_length, out);
+    return wm_wasi_resolve_in(engine, &g_os_wasi_host, module, module_length, name, name_length, out);
 }
 
 const WmHostImports os_wasi = {&wm_host_imports, NULL, NULL, 0U, os_wasi_find};
@@ -317,21 +309,29 @@ int os_resolve_import(
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static int os_output_attach(const WmPart* part)
+static int os_output_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     return os_part_result(os_output_port_set((const OsOutputPort*)part));
 }
 
-static int os_output_detach(const WmPart* part)
+/* Only the port this part set: one attached since stays. */
+static int os_output_detach(WmEngine* engine, const WmPart* part)
 {
-    (void)part;
-    return os_part_result(os_output_port_set(NULL));
+    (void)engine;
+    return os_ports.output == (const OsOutputPort*)part ? os_part_result(os_output_port_set(NULL)) : 0;
 }
 
-static int os_loader_attach(const WmPart* part)
+/* Listed to os_init, or attached after it: os_init would drop it, from inside the attach that adds it. */
+static int os_loader_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
+    if (!g_os.initialized)
+    {
+        return OS_FAIL(NOT_STARTED);
+    }
     return os_part_result(os_loader_add((const OsLoader*)part));
 }
 
-const WmPartKind os_output_port = {"output port", os_output_attach, os_output_detach, 0};
-const WmPartKind os_loader = {"loader", os_loader_attach, NULL, 0};
+const WmPartKind os_output_port = {"output port", os_output_attach, os_output_detach, 0, 1};
+const WmPartKind os_loader = {"loader", os_loader_attach, NULL, 0, 1};

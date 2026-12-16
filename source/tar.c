@@ -366,8 +366,9 @@ const OsFsDriver os_fs_tar_driver =
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
 /* An archive mounted at the part's path: its state made here, freed when it is unmounted. */
-static int os_tar_attach(const WmPart* part)
+static int os_tar_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     const OsTar* own = (const OsTar*)part;
     OsFsTar* tar = (OsFsTar*)calloc(1U, sizeof(OsFsTar));
     int status = -WM_ENOMEM;
@@ -383,5 +384,5 @@ static int os_tar_attach(const WmPart* part)
     return os_part_result(status);
 }
 
-const WmPartKind os_tar = {"tar archive", os_tar_attach, NULL, 0};
+const WmPartKind os_tar = {"tar archive", os_tar_attach, NULL, 0, 1};
 

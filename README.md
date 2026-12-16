@@ -116,7 +116,11 @@ processes (`os_processes`; not listed, `os_task_spawn*` answer
 `wm_paging`), the board (hw), tables of host functions (`WmHostImports`).
 Each part is a constant structure whose first field is its kind (or the
 kind alone), the list pointers to them. The file system needs 32-bit
-pointers: a host on an 8-bit chip lists none.
+pointers: a host on an 8-bit chip lists none. The kernel is one per host,
+on the default engine: its parts (and the devices' and dylink's) are
+refused by another engine (`WM_REASON_PART_DEFAULT_ENGINE_ONLY`), and a
+clock or a loader attached before `os_init` by `OS_REASON_NOT_STARTED`.
+A port detached alone clears only itself: one attached since stays.
 
 ```c
 static const OsClockPort clock = { &os_clock_port, board_now_ms, NULL, NULL, NULL };

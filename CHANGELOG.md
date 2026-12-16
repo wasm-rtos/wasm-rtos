@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **The kernel's parts are the default engine's**: every kind is marked
+  `default_engine` (wasm-rtos-vm decision 67), so another engine refuses
+  them before they change the one kernel. The output and clock ports'
+  detach clears only the port the part set. A loader or a clock attached
+  before `os_init` is refused (`OS_REASON_NOT_STARTED`) instead of
+  starting the kernel inside its attach; `os_loader_add` no longer
+  starts it.
+
+- **The kernel state holds programs and profiling hooks** (decision 26).
+  Paging owns its VM descriptors and each compressed store's descriptor.
+
+- **Kernel state grouped by owner**: clock and output ports, file
+  system state and code store slots (decision 25). Test firmware flash
+  decreased by 364 bytes on ESP32 and 344 on Black Pill. Static RAM
+  stayed the same.
+
 - **Parts' kinds have `first`** (wasm-rtos-vm decision 38): every kind sets
   it, 0; the engine attaches allocators first wherever they are listed, so
   the host's list for `os_init` may name its allocator anywhere.

@@ -29,23 +29,19 @@ int os_clock_port_set(const OsClockPort* port)
     }
 
     os_clock_port_clear();
-    g_clock_port = port;
+    os_ports.clock = port;
     g_os.time_update_initialized = 0U;
     return os_clock_poll();
 }
 
-/* No port: every function NULL, as a port cleared to zeros was. */
-static const OsClockPort os_no_clock_port;
-const OsClockPort* g_clock_port = &os_no_clock_port;
-
 void os_clock_port_clear(void)
 {
-    if (g_os.clock_wakeup_armed && g_clock_port->cancel_wakeup != NULL)
+    if (g_os.clock_wakeup_armed && os_ports.clock->cancel_wakeup != NULL)
     {
-        g_clock_port->cancel_wakeup(g_clock_port->context);
+        os_ports.clock->cancel_wakeup(os_ports.clock->context);
     }
 
-    g_clock_port = &os_no_clock_port;
+    os_ports.clock = &os_no_clock_port;
     g_os.clock_wakeup_armed = 0U;
     g_os.clock_armed_tick_ms = 0U;
     g_os.time_update_initialized = 0U;
@@ -60,12 +56,12 @@ int os_clock_poll(void)
         return -WM_EIO;
     }
 
-    if (g_clock_port->now_ms == NULL)
+    if (os_ports.clock->now_ms == NULL)
     {
         return -WM_EUNSUPPORTED;
     }
 
-    now_ms = g_clock_port->now_ms(g_clock_port->context);
+    now_ms = os_ports.clock->now_ms(os_ports.clock->context);
     return os_update_time_ms(now_ms);
 }
 
@@ -88,9 +84,9 @@ int os_clock_wakeup(void)
 
 uint8_t os_clock_is_tickless(void)
 {
-    return g_clock_port->now_ms != NULL &&
-           g_clock_port->arm_wakeup != NULL &&
-           g_clock_port->cancel_wakeup != NULL;
+    return os_ports.clock->now_ms != NULL &&
+           os_ports.clock->arm_wakeup != NULL &&
+           os_ports.clock->cancel_wakeup != NULL;
 }
 
 void os_tick(uint32_t milliseconds)
@@ -625,7 +621,7 @@ static void os_advance_tick_ms(uint32_t milliseconds)
 
 int os_sync_clock_before_deadline(void)
 {
-    if (g_clock_port->now_ms == NULL || g_os.processing_time_events)
+    if (os_ports.clock->now_ms == NULL || g_os.processing_time_events)
     {
         return 0;
     }
@@ -638,8 +634,8 @@ void os_clock_rearm(void)
     uint32_t delay_ms = OS_WAIT_FOREVER;
     uint32_t target_tick_ms = 0U;
 
-    if (g_clock_port->arm_wakeup == NULL ||
-        g_clock_port->cancel_wakeup == NULL)
+    if (os_ports.clock->arm_wakeup == NULL ||
+        os_ports.clock->cancel_wakeup == NULL)
     {
         return;
     }
@@ -654,7 +650,7 @@ void os_clock_rearm(void)
     {
         if (g_os.clock_wakeup_armed)
         {
-            g_clock_port->cancel_wakeup(g_clock_port->context);
+            os_ports.clock->cancel_wakeup(os_ports.clock->context);
             g_os.clock_wakeup_armed = 0U;
             g_os.clock_armed_tick_ms = 0U;
         }
@@ -670,12 +666,12 @@ void os_clock_rearm(void)
 
     if (g_os.clock_wakeup_armed)
     {
-        g_clock_port->cancel_wakeup(g_clock_port->context);
+        os_ports.clock->cancel_wakeup(os_ports.clock->context);
     }
 
     g_os.clock_wakeup_armed = 1U;
     g_os.clock_armed_tick_ms = target_tick_ms;
-    g_clock_port->arm_wakeup(g_clock_port->context, delay_ms);
+    os_ports.clock->arm_wakeup(os_ports.clock->context, delay_ms);
 }
 
 /* Fuel the slice that just ended spent: what it got, less what is left or was taken back. */
@@ -1152,16 +1148,26 @@ OsTaskHandle os_select_waiter(OsTaskWaitType wait_type, const void* object)
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-static int os_clock_attach(const WmPart* part)
+/* Listed to os_init, or attached after it: os_init would drop it, from inside the attach that sets it. */
+static int os_clock_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
+    if (!g_os.initialized)
+    {
+        return OS_FAIL(NOT_STARTED);
+    }
     return os_part_result(os_clock_port_set((const OsClockPort*)part));
 }
 
-static int os_clock_detach(const WmPart* part)
+/* Only the port this part set: one attached since stays. */
+static int os_clock_detach(WmEngine* engine, const WmPart* part)
 {
-    (void)part;
-    os_clock_port_clear();
+    (void)engine;
+    if (os_ports.clock == (const OsClockPort*)part)
+    {
+        os_clock_port_clear();
+    }
     return 0;
 }
 
-const WmPartKind os_clock_port = {"clock port", os_clock_attach, os_clock_detach, 0};
+const WmPartKind os_clock_port = {"clock port", os_clock_attach, os_clock_detach, 0, 1};

@@ -13,6 +13,7 @@
  * OS_COMPRESS_CHUNK bytes, so the region never needs a free run of any
  * size, and a scratch buffer of three quarters of a frame.
  */
+#include <stdlib.h>
 #include "os_kernel.h"
 
 #include <string.h>
@@ -340,15 +341,42 @@ int os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t byte
 
 /* ---- As parts (wm.h, WmPart) ------------------------------------------------------------------------------- */
 
-/* The store the region makes, kept here: a part in flash cannot hold it. */
-static OsPageStore g_compressed_store;
-
-static int os_compressed_store_attach(const WmPart* part)
+static int os_compressed_store_attach(WmEngine* engine, const WmPart* part)
 {
+    (void)engine;
     const OsCompressedStore* own = (const OsCompressedStore*)part;
-    int status = os_page_store_compressed(&g_compressed_store, own->region, own->bytes);
-    return os_part_result(status != 0 ? status : os_page_store_add(&g_compressed_store, own->priority));
+    OsOwnedPageStore* store;
+    int status;
+
+    /* An attached region still holds live compressed slots. */
+    if (os_page_store_for_context(own->region) != NULL)
+    {
+        return os_part_result(-WM_EBUSY);
+    }
+    store = (OsOwnedPageStore*)malloc(sizeof(*store));
+    if (store == NULL)
+    {
+        return os_part_result(-WM_ENOMEM);
+    }
+    store->owner = part;
+    status = os_page_store_compressed(&store->store, own->region, own->bytes);
+    if (status == 0)
+    {
+        status = os_page_store_add_owned(store, own->priority);
+    }
+    if (status != 0)
+    {
+        free(store);
+    }
+    return os_part_result(status);
 }
 
-const WmPartKind os_compressed_store = {"compressed page store", os_compressed_store_attach, NULL, 0};
+static int os_compressed_store_detach(WmEngine* engine, const WmPart* part)
+{
+    (void)engine;
+    const OsPageStore* store = os_page_store_for_part(part);
+    return store == NULL ? 0 : os_part_result(os_page_store_remove(store));
+}
+
+const WmPartKind os_compressed_store = {"compressed page store", os_compressed_store_attach, os_compressed_store_detach, 0, 1};
 
