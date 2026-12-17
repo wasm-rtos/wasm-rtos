@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Code images are an object** (wasm-rtos-vm decision 70): the kernel's
+  code images are told of modules through an object of kind
+  `wm_code_images`, a module a handle (`h`, `H` when freed) and its bytes
+  a buffer.
+
 - **Devices' ports are objects** (wasm-rtos-vm decision 68, wasm-rtos-hw):
   the vm and hw submodules move to them. An import the kernel does not
   know is answered by a function of its own signature, which the engine
