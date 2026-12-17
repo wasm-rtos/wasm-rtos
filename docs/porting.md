@@ -111,7 +111,9 @@ A port's buffer stays in RAM while the port works on it.
 
 ```c
 /* in the list: 1 MiB on the card, 96 KiB of RAM for frames */
-static const OsPageStore store = { &os_page_store, 0, sd_card, 256, 24, frame_write, frame_read };
+static const WmMethodCall card_calls[] = { frame_write, frame_read, NULL, NULL, NULL, NULL };
+static const WmObject card = { &os_page_io, card_calls };
+static const OsPageStore store = { &os_page_store, 0, &card, 256, 24, NULL };
 ```
 
 On an ESP32 with about 250 KiB of free heap, a program with 640 KiB of

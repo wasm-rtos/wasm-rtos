@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A page store's slots are an object** (wasm-rtos-vm decisions 68-70): `OsPageStore.io` is an object of
+  kind `os_page_io` (`OS_PAGE_WRITE` `i(ib)`, `OS_PAGE_READ` `i(iB)`, optional `OS_PAGE_READ_START` and
+  `OS_PAGE_WRITE_START` `i(ih)`, `OS_PAGE_FINISH` `i(i)`, `OS_PAGE_DROP` `v(i)`), native or a .wasm module's
+  exports, instead of the context and six function pointers. The compressed store is such an object.
+
 - **Code images are an object** (wasm-rtos-vm decision 70): the kernel's
   code images are told of modules through an object of kind
   `wm_code_images`, a module a handle (`h`, `H` when freed) and its bytes

@@ -130,6 +130,22 @@ static OsPageState g_page;
 /* Not exhaustion (EIO): dropping the code cache and trying again would not bring the frame back. */
 
 /* The store a slot is on, and the slot within it; NULL when no store present has it. */
+/* Whether the store's slots have method (an optional one may be NULL). */
+static inline int os_page_io_has(const OsPageStore* store, uint32_t method)
+{
+    return store->io->calls[method] != NULL;
+}
+
+/* A method of the store's slots: slot, and frame (wm_frame_size() bytes) for those that take one. */
+static int os_page_io_call(const OsPageStore* store, uint32_t method, uint32_t slot, const void* frame)
+{
+    uint32_t args[WM_POINTER_CELLS + 2U];
+    args[0] = slot;
+    wm_args_set_pointer(args + 1, frame);
+    args[WM_POINTER_CELLS + 1U] = wm_frame_size();
+    return (int)wm_object_call(store->io, method, args);
+}
+
 static OsPageStoreEntry* os_page_entry_of(uint32_t slot, uint32_t* out_local)
 {
     uint32_t i = 0U;
@@ -313,9 +329,9 @@ static void os_page_tell_dropped(uint32_t slot)
 {
     uint32_t local = 0U;
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
-    if (entry != NULL && !os_page_local_used(entry, local) && entry->key->drop != NULL)
+    if (entry != NULL && !os_page_local_used(entry, local) && os_page_io_has(entry->key, OS_PAGE_DROP))
     {
-        entry->key->drop(entry->key->context, local);
+        (void)os_page_io_call(entry->key, OS_PAGE_DROP, local, NULL);
     }
 }
 
@@ -330,9 +346,9 @@ static void os_page_release_slot(uint32_t slot, int tell)
         entry->used[local / 32U] &= ~(1UL << (local % 32U));
         --entry->used_count;
         --g_page.stored;
-        if (tell && entry->key->drop != NULL)
+        if (tell && os_page_io_has(entry->key, OS_PAGE_DROP))
         {
-            entry->key->drop(entry->key->context, local);
+            (void)os_page_io_call(entry->key, OS_PAGE_DROP, local, NULL);
         }
     }
 }
@@ -419,7 +435,7 @@ static int os_page_store_write(uint32_t slot, const void* frame)
 {
     uint32_t local = 0U;
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
-    int status = entry != NULL ? entry->key->write(entry->key->context, local, frame) : -WM_EIO;
+    int status = entry != NULL ? os_page_io_call(entry->key, OS_PAGE_WRITE, local, frame) : -WM_EIO;
 
     if (status == 0)
     {
@@ -433,7 +449,7 @@ static int os_page_store_read(uint32_t slot, void* frame)
 {
     uint32_t local = 0U;
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
-    int status = entry != NULL ? entry->key->read(entry->key->context, local, frame) : -WM_EIO;
+    int status = entry != NULL ? os_page_io_call(entry->key, OS_PAGE_READ, local, frame) : -WM_EIO;
 
     if (status == 0)
     {
@@ -542,7 +558,7 @@ static int os_page_read_start(void* context, uint32_t slot, uint8_t* frame, WmMe
         read = OS_PAGE_FLAG_GET(g_page.reads[i].busy) ? NULL : &g_page.reads[i];
     }
     /* A store that reads at once, no room to note it, or it failed in the background just now: read it at once. */
-    if (entry == NULL || entry->key->read_start == NULL || read == NULL || slot == g_page.failed_slot)
+    if (entry == NULL || !os_page_io_has(entry->key, OS_PAGE_READ_START) || read == NULL || slot == g_page.failed_slot)
     {
         g_page.failed_slot = OS_PAGE_NO_SLOT;
         return os_page_read(NULL, slot, frame);
@@ -554,7 +570,7 @@ static int os_page_read_start(void* context, uint32_t slot, uint8_t* frame, WmMe
     OS_PAGE_FLAG_PUT(read->done, 0U);
     read->writing = 0U;
     OS_PAGE_FLAG_PUT(read->busy, 1U);
-    status = entry->key->read_start(entry->key->context, local, frame);
+    status = os_page_io_call(entry->key, OS_PAGE_READ_START, local, frame);
     if (status == -WM_EINPROGRESS)
     {
         return WM_STOP_PAGE;
@@ -579,7 +595,7 @@ static int os_page_store_finish(uint32_t slot)
 {
     uint32_t local = 0U;
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
-    return entry != NULL && entry->key->finish != NULL ? entry->key->finish(entry->key->context, local)
+    return entry != NULL && os_page_io_has(entry->key, OS_PAGE_FINISH) ? os_page_io_call(entry->key, OS_PAGE_FINISH, local, NULL)
                                                         : -WM_EIO;
 }
 
@@ -662,7 +678,7 @@ static int os_page_write_start(void* context, uint32_t* slot, const uint8_t* fra
     }
     entry = os_page_entry_of(chosen, &local);
     /* A store that writes at once, or no room in the pool for frames on their way out: written now. */
-    if (entry->key->write_start == NULL || !g_page.pool_for_writes)
+    if (!os_page_io_has(entry->key, OS_PAGE_WRITE_START) || !g_page.pool_for_writes)
     {
         os_page_slot_back(old, chosen);
         return os_page_write(context, slot, frame);
@@ -674,7 +690,7 @@ static int os_page_write_start(void* context, uint32_t* slot, const uint8_t* fra
     OS_PAGE_FLAG_PUT(write->done, 0U);
     write->writing = 1U;
     OS_PAGE_FLAG_PUT(write->busy, 1U);
-    status = entry->key->write_start(entry->key->context, local, frame);
+    status = os_page_io_call(entry->key, OS_PAGE_WRITE_START, local, frame);
     if (status == -WM_EINPROGRESS)
     {
         ++g_page.writes;
@@ -766,7 +782,7 @@ uint32_t os_page_ram_bytes(const OsPageStore* store)
     {
         return 0U;
     }
-    return (store->ram_frames + (store->write_start != NULL ? OS_PAGE_MAX_WRITES : 0U)) * wm_frame_size();
+    return (store->ram_frames + (os_page_io_has(store, OS_PAGE_WRITE_START) ? OS_PAGE_MAX_WRITES : 0U)) * wm_frame_size();
 }
 
 /* Background reads and writes when some store has them. */
@@ -779,8 +795,8 @@ static void os_page_set_background(void)
     for (i = 0U; i < OS_PAGE_MAX_STORES; ++i)
     {
         const OsPageStoreEntry* entry = &g_page.entries[i];
-        reads |= (uint8_t)(entry->present && entry->key->read_start != NULL);
-        writes |= (uint8_t)(entry->present && entry->key->write_start != NULL);
+        reads |= (uint8_t)(entry->present && os_page_io_has(entry->key, OS_PAGE_READ_START));
+        writes |= (uint8_t)(entry->present && os_page_io_has(entry->key, OS_PAGE_WRITE_START));
     }
     g_page.pager.read_start = reads ? os_page_read_start : NULL;
     g_page.pager.write_start = writes ? os_page_write_start : NULL;
@@ -789,8 +805,10 @@ static void os_page_set_background(void)
 
 static int os_page_check(const OsPageStore* store)
 {
-    if (store == NULL || store->write == NULL || store->read == NULL || store->slots == 0U ||
-        ((store->read_start != NULL || store->write_start != NULL) && store->finish == NULL))
+    if (store == NULL || store->io == NULL || !os_page_io_has(store, OS_PAGE_WRITE) || !os_page_io_has(store, OS_PAGE_READ) ||
+        store->slots == 0U ||
+        ((os_page_io_has(store, OS_PAGE_READ_START) || os_page_io_has(store, OS_PAGE_WRITE_START)) &&
+         !os_page_io_has(store, OS_PAGE_FINISH)))
     {
         return -WM_EINVAL;
     }
@@ -892,7 +910,7 @@ int os_page_store_set(const OsPageStore* store)
         return -WM_ENOMEM;
     }
     g_page.ram_frames = store->ram_frames;
-    g_page.pool_for_writes = (uint8_t)(store->ram_frames == 0U || store->write_start != NULL);
+    g_page.pool_for_writes = (uint8_t)(store->ram_frames == 0U || os_page_io_has(store, OS_PAGE_WRITE_START));
     g_page.on = 1U;
     g_page.failed_slot = OS_PAGE_NO_SLOT;
     g_os.page = &g_page_hooks;
@@ -923,11 +941,11 @@ int os_page_store_add_owned(OsOwnedPageStore* store, uint32_t priority)
     return os_page_add(&store->store, priority, 1U);
 }
 
-const OsPageStore* os_page_store_for_context(const void* context)
+const OsPageStore* os_page_store_for_io(const WmObject* io)
 {
     for (uint32_t i = 0U; i < OS_PAGE_MAX_STORES; ++i)
     {
-        if (g_page.entries[i].present && g_page.entries[i].key->context == context)
+        if (g_page.entries[i].present && g_page.entries[i].key->io == io)
         {
             return g_page.entries[i].key;
         }
@@ -1381,3 +1399,9 @@ static int os_page_store_detach(WmEngine* engine, const WmPart* part)
 
 const WmPartKind os_page_store = {.name = "page store", .attach = os_page_store_attach, .detach = os_page_store_detach,
                                   .default_engine = 1};
+
+/* The slots of a page store: an object, never attached itself (its store is). */
+static const WmMethod os_page_io_methods[] = {{"write", "i(ib)"}, {"read", "i(iB)"},  {"read_start", "i(ih)"},
+                                              {"finish", "i(i)"}, {"write_start", "i(ih)"}, {"drop", "v(i)"}};
+const WmPartKind os_page_io = {.name = "page store io", .methods = os_page_io_methods,
+                               .method_count = WM_COUNT(os_page_io_methods)};

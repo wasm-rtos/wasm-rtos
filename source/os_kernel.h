@@ -594,7 +594,7 @@ typedef struct OsOwnedPageStore
 } OsOwnedPageStore;
 /* The page registry takes the descriptor on success. */
 int os_page_store_add_owned(OsOwnedPageStore* store, uint32_t priority);
-const OsPageStore* os_page_store_for_context(const void* context);
+const OsPageStore* os_page_store_for_io(const WmObject* io);
 const OsPageStore* os_page_store_for_part(const WmPart* owner);
 int os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
 int os_code_store_add(const OsCodeStore* store, uint32_t priority);

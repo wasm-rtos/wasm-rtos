@@ -301,8 +301,8 @@ extern const WmPart os_queues, os_mutexes, os_semaphores, os_events, os_timers, 
  * library's stdout), OsLoader (up to OS_MAX_LOADERS, 4), OsProfile,
  * OsPageStore, OsCompressedStore and OsCodeStore.
  */
-extern const WmPartKind os_clock_port, os_output_port, os_loader, os_profile, os_page_store, os_compressed_store,
-    os_code_store;
+extern const WmPartKind os_clock_port, os_output_port, os_loader, os_profile, os_page_store, os_page_io,
+    os_compressed_store, os_code_store;
 /*
  * A page store keeps frames compressed in RAM, in region (bytes long,
  * 4-byte aligned; docs/decisions.md, 12), best at a priority above slower
@@ -617,39 +617,51 @@ int os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, voi
  * happen from the scheduler or a host call, one at a time. Set the store
  * before creating tasks.
  */
+/*
+ * The store's slots are an object (wasm-rtos-vm decision 68) of kind
+ * os_page_io, native or a .wasm module's exports: io. Its methods, by
+ * these indexes, each answering 0 or a negative error:
+ *   write(slot, frame)        i(ib)  frame (wm_frame_size() bytes) into slot
+ *   read(slot, frame)         i(iB)  slot into frame
+ *   read_start(slot, frame)   i(ih)  optional (NULL): below
+ *   finish(slot)              i(i)   optional, needed with read_start or write_start
+ *   write_start(slot, frame)  i(ih)  optional: below
+ *   drop(slot)                v(i)   optional: below
+ * The frame of read_start and write_start stays the kernel's until the
+ * store says the read or write ended (a handle, wasm-rtos-vm decision 70):
+ * a .wasm store has no way to reach it and leaves them out.
+ *
+ * read_start, for a store that reads in the background (DMA, another
+ * thread): start reading slot into frame and return -WM_EINPROGRESS, then
+ * call os_page_read_done when the read ends, also from an interrupt or
+ * another thread; finish waits for a read in flight to end and returns its
+ * status. Once finish has returned for a read, its os_page_read_done must
+ * have come already or never come: a late one could meet a new read of the
+ * same slot. Meanwhile only the program that touched the frame waits, and
+ * the others run. 0: read at once; -WM_EBUSY: it cannot start another read
+ * now, and the kernel reads the frame at once with read. Only predecoded
+ * code waits: code run in place (WM_PREDECODE off, or a build too large to
+ * predecode) reads frames at once.
+ *
+ * write_start, the same for writes: start writing frame to slot and return
+ * -WM_EINPROGRESS, then call os_page_write_done when the write ends. The
+ * frame leaves RAM only then, and nobody waits for it meanwhile; finish
+ * waits for such a write too (it needs finish). 0: written at once;
+ * -WM_EBUSY: the kernel writes it at once.
+ *
+ * drop: slot holds nothing anyone needs any more (its frame's memory went,
+ * or the frame was written elsewhere), for a store that keeps its frames in
+ * memory of its own (OsCompressedStore). Not called for a slot taken again
+ * at once.
+ */
+enum { OS_PAGE_WRITE, OS_PAGE_READ, OS_PAGE_READ_START, OS_PAGE_FINISH, OS_PAGE_WRITE_START, OS_PAGE_DROP };
 typedef struct OsPageStore
 {
     WmPart part;   /* os_page_store */
     uint32_t priority;
-    void* context;
+    const WmObject* io;   /* kind os_page_io */
     uint32_t slots;
     uint32_t ram_frames;
-    int (*write)(void* context, uint32_t slot, const void* frame);
-    int (*read)(void* context, uint32_t slot, void* frame);
-    /*
-     * Optional, for a store that reads in the background (DMA, another
-     * thread): start reading slot into frame and return -WM_EINPROGRESS,
-     * then call os_page_read_done when the read ends, also from an
-     * interrupt or another thread; finish waits for a read in flight to end
-     * and returns its status. Once finish has returned for a read, its
-     * os_page_read_done must have come already or never come: a late one
-     * could meet a new read of the same slot. Meanwhile only the program that touched the
-     * frame waits, and the others run. 0: read at once;
-     * -WM_EBUSY: it cannot start another read now, and the kernel
-     * reads the frame at once with read. Only predecoded code waits: code
-     * run in place (WM_PREDECODE off, or a build too large to predecode)
-     * reads frames at once.
-     */
-    int (*read_start)(void* context, uint32_t slot, void* frame);
-    int (*finish)(void* context, uint32_t slot);
-    /*
-     * Optional, the same for writes: start writing frame to slot and return
-     * -WM_EINPROGRESS, then call os_page_write_done when the write ends.
-     * The frame leaves RAM only then, and nobody waits for it meanwhile;
-     * finish waits for such a write too (it needs finish). 0:
-     * written at once; -WM_EBUSY: the kernel writes it at once.
-     */
-    int (*write_start)(void* context, uint32_t slot, const void* frame);
     /*
      * Optional: the region the frames in RAM come from (external RAM, for
      * one), os_page_ram_bytes(store) bytes. NULL: the kernel takes it from
@@ -658,13 +670,6 @@ typedef struct OsPageStore
      * program's memory in one block is its frames in a row there.
      */
     void* ram;
-    /*
-     * Optional: slot holds nothing anyone needs any more (its frame's memory
-     * went, or the frame was written elsewhere), for a store that keeps its
-     * frames in memory of its own (OsCompressedStore). Not called for
-     * a slot taken again at once.
-     */
-    void (*drop)(void* context, uint32_t slot);
 } OsPageStore;
 
 /* A background read or write the store started has ended. */
