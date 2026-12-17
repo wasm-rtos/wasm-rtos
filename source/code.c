@@ -56,12 +56,13 @@ static OsCodeState code_state;
 /* Kept separately so builds without the work of writing images omit the queue. */
 static OsCodeModule* code_wanted;
 
-static void os_code_loaded(void* context, WmModule* module, const uint8_t* bytes, uint32_t size);
-static void os_code_freed(void* context, WmModule* module);
+static int64_t os_code_loaded(const WmObject* self, uint32_t method, const uint32_t* args);
+static int64_t os_code_freed(const WmObject* self, uint32_t method, const uint32_t* args);
 static void os_code_shutdown(void);
 
 static const OsCodeHooks g_code_hooks = {os_code_store_write_pending, os_code_shutdown};
-static const WmCodeImages g_code_images = {&wm_code_images, NULL, os_code_loaded, os_code_freed};
+static const WmMethodCall g_code_image_calls[] = {os_code_loaded, os_code_freed};
+static const WmObject g_code_images = {&wm_code_images, g_code_image_calls};
 
 static uint32_t os_code_align(const OsCodeStore* store, uint32_t offset)
 {
@@ -256,18 +257,21 @@ static int os_code_find(OsCodeModule* code)
 }
 
 /* The engine loaded a module: its image mapped, or it is noted to want one (no room to note it: none). */
-static void os_code_loaded(void* context, WmModule* module, const uint8_t* bytes, uint32_t size)
+static int64_t os_code_loaded(const WmObject* self, uint32_t method, const uint32_t* args)
 {
-    OsCodeModule code = {NULL, module, bytes, size, 0U, 0U};
+    /* The module's bytes live as long as it does: kept until it is freed. */
+    OsCodeModule code = {NULL, (WmModule*)wm_args_pointer(args), (const uint8_t*)wm_args_pointer(args + WM_POINTER_CELLS),
+                         args[2U * WM_POINTER_CELLS], 0U, 0U};
     OsCodeModule* wanted;
-    (void)context;
+    (void)self, (void)method;
     if (os_code_find(&code) || (wanted = (OsCodeModule*)malloc(sizeof(*wanted))) == NULL)
     {
-        return;
+        return 0;
     }
     *wanted = code;
     wanted->next = code_wanted;
     code_wanted = wanted;
+    return 0;
 }
 
 /* Unlinked from the modules that want an image, and freed. */
@@ -278,17 +282,19 @@ static void os_code_forget(OsCodeModule** at)
     free(code);
 }
 
-static void os_code_freed(void* context, WmModule* module)
+static int64_t os_code_freed(const WmObject* self, uint32_t method, const uint32_t* args)
 {
-    (void)context;
+    const WmModule* module = (const WmModule*)wm_args_pointer(args);
+    (void)self, (void)method;
     for (OsCodeModule** at = &code_wanted; *at != NULL; at = &(*at)->next)
     {
         if ((*at)->module == module)
         {
             os_code_forget(at);
-            return;
+            return 0;
         }
     }
+    return 0;
 }
 
 /* An image streamed into a store at a running offset, or only counted (store NULL). */
