@@ -2569,3 +2569,56 @@ Detaching a primary page store while its session is in use is refused.
 The host tests exercise the existing paging and profiling paths. A
 focused check uses two compressed regions, rolls their parts back on a
 later failure and attaches them again.
+
+## 27. A page store's slots are an object
+
+`OsPageStore` keeps what the kernel needs to know of a store (its
+priority, slots, RAM budget, region for frames) and points to its slots,
+`io`: an object (wasm-rtos-vm decision 68) of kind `os_page_io`, native
+or made of a .wasm module's exports, with the methods the store had as
+function pointers. A frame is a buffer (vm decision 69): `write` takes it
+(`i(ib)`), `read` fills it (`i(iB)`). `read_start` and `write_start` keep
+the frame past the call until the store says the work ended, so they take
+it as a handle (`i(ih)`, vm decision 70): the frame stays the kernel's,
+and a .wasm store, which could not reach it, leaves them out. `finish`
+(`i(i)`) and `drop` (`v(i)`) take the slot alone. The compressed store is
+such an object, at the start of its region, and finds its state through a
+pointer to itself, as its methods get the object const. A store is found
+by its slots (`os_page_store_for_io`), as it was by its context.
+
+Why: a part that does not fit a board's flash (an SD card's store on an
+Uno) can then be a .wasm module read from storage, of the same kind as a
+native store. The data stays in the part, not in the object: a .wasm
+object is made by the engine and cannot carry the kernel's fields beside
+it. The calls are on the paging path, line by line: one call of the
+slots' object in place of one call through a function pointer, the
+frame passed as a pointer and a length instead of a pointer, the
+presence of an optional method read from the object's table instead of
+the structure; what the store does with 4 KiB is the same.
+
+Considered: the store's fields beside the object, first in one structure
+(a .wasm store could not be one); one kind per method set (a store with
+background reads and one without would be two kinds of the same thing);
+the background frame as a buffer (a .wasm store would get a copy it
+could not keep past the call).
+
+### Measured
+
+`page.c` 5,067 → 5,363 bytes on Cortex-M4, 5,633 → 5,941 on Xtensa, 6,713
+→ 7,233 on RISC-V (`-Os`), of which the kind's description (names and
+signatures of six methods) is about 130; `compress.c` +52 / +52 / +36.
+Board test firmware: ESP32 456,044 → 456,472 bytes of flash, Black Pill
+211,072 → 211,488, static RAM the same on both. On the computer
+(`-O2`, six runs each) the paging tests take the same within their
+noise: `page_store` 360–470 ms before, 370–420 after; `task_swap` 45–48
+ms, 48–49. Black Pill board checks, before and after: 25 of 25 both,
+CoreMark 10.98 and 11.00, fib(24) 304 ms both, a task swapped out to the
+compressed store and back (3 frames written) and the swap waits passing
+the same, queue round trips 59 and 58 ms. The ESP32 was not run.
+
+`page_store_wasm` (wasm-rtos-tests) pages programs through a store made
+of a .wasm module's exports: a program with 256 KiB more memory than RAM
+holds and two sharing 8 frames read back what they wrote, normal, all
+paged and under sanitizers. Every test of a store (`page_store`,
+`page_stores`, `page_compressed`, `page_clean`, `task_swap` and others)
+runs through native objects.

@@ -397,20 +397,18 @@ default): an SD card, SPI RAM, FRAM, flash. Memory is promised only as far
 as every frame could have a slot.
 
 ```c
+/* The slots: an object (the engine's WmObject) of kind os_page_io, native or a .wasm module's exports.
+   write(slot, frame) i(ib), read(slot, frame) i(iB); optional (NULL): read_start(slot, frame) i(ih) and
+   write_start(slot, frame) i(ih) in the background, finish(slot) i(i) (needed with them), drop(slot) v(i). */
+enum { OS_PAGE_WRITE, OS_PAGE_READ, OS_PAGE_READ_START, OS_PAGE_FINISH, OS_PAGE_WRITE_START, OS_PAGE_DROP };
 typedef struct OsPageStore
 {
     WmPart part;           /* os_page_store: the first listed turns paging on and gives the RAM budget */
     uint32_t priority;     /* the highest with room first */
-    void* context;
+    const WmObject* io;    /* the slots */
     uint32_t slots;
     uint32_t ram_frames;   /* frames kept in RAM; 0: as many as the heap holds */
-    int      (*write)(void* context, uint32_t slot, const void* frame);
-    int      (*read)(void* context, uint32_t slot, void* frame);
-    int      (*read_start)(void* context, uint32_t slot, void* frame);          /* optional: in the background */
-    int      (*finish)(void* context, uint32_t slot);
-    int      (*write_start)(void* context, uint32_t slot, const void* frame);
-    void* ram;                                                                 /* optional: a region for frames */
-    void (*drop)(void* context, uint32_t slot);                                /* optional */
+    void* ram;             /* optional: a region for frames */
 } OsPageStore;
 int      os_page_store_priority(const OsPageStore* store, uint32_t priority);
 int      os_page_store_remove(const OsPageStore* store);   /* its frames go elsewhere; -WM_EBUSY without room */

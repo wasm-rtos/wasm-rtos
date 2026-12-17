@@ -32,6 +32,8 @@ typedef struct OsCompressSlot
 
 typedef struct OsCompressState
 {
+    WmObject io;                  /* the store's slots (kind os_page_io), at the start of the region */
+    struct OsCompressState* self; /* itself, as its methods change it (they get the object const) */
     uint32_t frame;
     uint32_t chunks;
     uint32_t free_head;
@@ -173,9 +175,9 @@ static void os_compress_free_chain(OsCompressState* state, uint32_t first)
     }
 }
 
-static void os_compress_drop(void* context, uint32_t slot)
+/* slot's chunks back to the free ones. */
+static void os_compress_forget(OsCompressState* state, uint32_t slot)
 {
-    OsCompressState* state = (OsCompressState*)context;
     OsCompressSlot* entry = &state->slots[slot];
     if (entry->size != 0U)
     {
@@ -183,6 +185,13 @@ static void os_compress_drop(void* context, uint32_t slot)
         entry->size = 0U;
         entry->first = OS_COMPRESS_NONE;
     }
+}
+
+static int64_t os_compress_drop(const WmObject* self, uint32_t method, const uint32_t* args)
+{
+    (void)method;
+    os_compress_forget(((const OsCompressState*)self)->self, args[0]);
+    return 0;
 }
 
 /* size bytes of data into a new chain of chunks: its first, or OS_COMPRESS_NONE when there are too few. */
@@ -216,10 +225,11 @@ static uint32_t os_compress_store_chain(OsCompressState* state, const uint8_t* d
     return first;
 }
 
-static int os_compress_write(void* context, uint32_t slot, const void* frame)
+static int64_t os_compress_write(const WmObject* self, uint32_t method, const uint32_t* args)
 {
-    OsCompressState* state = (OsCompressState*)context;
-    const uint32_t* words_in = (const uint32_t*)frame;
+    OsCompressState* state = ((const OsCompressState*)self)->self;
+    uint32_t slot = args[0];
+    const uint32_t* words_in = (const uint32_t*)wm_args_pointer(args + 1);
     uint32_t words = state->frame / 4U;
     uint32_t first_word;
     uint32_t size;
@@ -229,7 +239,7 @@ static int os_compress_write(void* context, uint32_t slot, const void* frame)
     {
         return -WM_EINVAL;
     }
-    os_compress_drop(state, slot);
+    os_compress_forget(state, slot);
     first_word = words_in[0];
     for (uint32_t i = 1U; i < words && same; ++i)
     {
@@ -259,9 +269,11 @@ static int os_compress_write(void* context, uint32_t slot, const void* frame)
     return 0;
 }
 
-static int os_compress_read(void* context, uint32_t slot, void* frame)
+static int64_t os_compress_read(const WmObject* self, uint32_t method, const uint32_t* args)
 {
-    OsCompressState* state = (OsCompressState*)context;
+    OsCompressState* state = ((const OsCompressState*)self)->self;
+    uint32_t slot = args[0];
+    void* frame = wm_args_pointer(args + 1);
     const OsCompressSlot* entry;
     uint32_t chunk;
     uint32_t at = 0U;
@@ -292,6 +304,8 @@ static int os_compress_read(void* context, uint32_t slot, void* frame)
     os_wk_decompress(state->scratch, state->frame / 4U, (uint32_t*)frame);
     return 0;
 }
+
+static const WmMethodCall os_compress_calls[] = {os_compress_write, os_compress_read, NULL, NULL, NULL, os_compress_drop};
 
 int os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes)
 {
@@ -329,13 +343,13 @@ int os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t byte
     }
     state->free_head = 0U;
     state->free_count = chunks;
+    state->io.part = &os_page_io;
+    state->io.calls = os_compress_calls;
+    state->self = state;
     memset(out_store, 0, sizeof(*out_store));
-    out_store->context = state;
+    out_store->io = &state->io;
     /* As many slots as chunks: a frame of one word repeated takes one. */
     out_store->slots = chunks;
-    out_store->write = os_compress_write;
-    out_store->read = os_compress_read;
-    out_store->drop = os_compress_drop;
     return 0;
 }
 
@@ -349,7 +363,7 @@ static int os_compressed_store_attach(WmEngine* engine, const WmPart* part)
     int status;
 
     /* An attached region still holds live compressed slots. */
-    if (os_page_store_for_context(own->region) != NULL)
+    if (os_page_store_for_io((const WmObject*)own->region) != NULL)
     {
         return os_part_result(-WM_EBUSY);
     }
