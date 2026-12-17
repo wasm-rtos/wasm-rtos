@@ -112,7 +112,7 @@ own per engine; nothing asks for that yet.
 1. The interpreter (`vm/`) reaches the import and calls its host function.
 2. The device's call (`hw/gpio.c`, `hw_gpio_call_set`) finds the handle
    (`hw_driver_handle_get`, `abi.c`): the calling task's table.
-3. The device checks the pin and calls the board's port (`HwGpioPort`).
+3. The device checks the pin and calls the board's port (an object of kind `hw_gpio_port`).
 4. The result goes back to the program; a call that waits (a queue, a
    timeout, a transfer in the background) parks the task in `sched.c`
    until it is woken.

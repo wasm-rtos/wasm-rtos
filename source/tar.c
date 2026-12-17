@@ -384,5 +384,5 @@ static int os_tar_attach(WmEngine* engine, const WmPart* part)
     return os_part_result(status);
 }
 
-const WmPartKind os_tar = {"tar archive", os_tar_attach, NULL, 0, 1};
+const WmPartKind os_tar = {.name = "tar archive", .attach = os_tar_attach, .default_engine = 1};
 

@@ -1170,4 +1170,5 @@ static int os_clock_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind os_clock_port = {"clock port", os_clock_attach, os_clock_detach, 0, 1};
+const WmPartKind os_clock_port = {.name = "clock port", .attach = os_clock_attach, .detach = os_clock_detach,
+                                  .default_engine = 1};

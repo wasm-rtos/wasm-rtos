@@ -669,42 +669,13 @@ static OS_HOST_FUNCTION(os_abi_absent_quiet)
  */
 static int os_abi_absent_function(WmEngine* engine, const WmModule* program, const char* name, WmFunc** out)
 {
-    static const char letters[] = { 'i', 'I', 'f', 'F' };
-    const uint8_t* params = NULL;
-    const uint8_t* results = NULL;
-    uint32_t param_count = 0U;
-    uint32_t result_count = 0U;
     char signature[24];
-    uint32_t length = 0U;
-    uint32_t index = 0U;
 
-    if (program == NULL ||
-        !wm_module_import_type(program, name, &params, &param_count, &results, &result_count) ||
-        param_count + 4U > sizeof(signature) || result_count > 1U)
+    if (!wm_module_import_signature(program, name, signature))
     {
         return 0;
     }
-    for (index = 0U; index < param_count + result_count; ++index)
-    {
-        uint8_t type = index < result_count ? results[index] : params[index - result_count];
-        if (type != WM_I32 && type != WM_I64 && type != WM_F32 && type != WM_F64)
-        {
-            return 0;
-        }
-    }
-    signature[length++] = result_count != 0U ? letters[WM_I32 - results[0]] : 'v';
-    signature[length++] = '(';
-    for (index = 0U; index < param_count; ++index)
-    {
-        signature[length++] = letters[WM_I32 - params[index]];
-    }
-    signature[length++] = ')';
-    signature[length] = '\0';
-    if (result_count != 1U || results[0] != WM_I32)
-    {
-        return wm_host_function_shared_in(engine, signature, os_abi_absent_quiet, out);
-    }
-    return wm_host_function_shared_in(engine, signature, os_abi_absent, out);
+    return wm_host_function_shared_in(engine, signature, signature[0] == 'i' ? os_abi_absent : os_abi_absent_quiet, out);
 }
 
 /*
