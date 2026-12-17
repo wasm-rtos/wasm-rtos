@@ -215,4 +215,4 @@ static int os_profile_attach(WmEngine* engine, const WmPart* part)
     return os_part_result(os_profile_add((OsProfile*)(uintptr_t)part));
 }
 
-const WmPartKind os_profile = {"profile", os_profile_attach, NULL, 0, 1};
+const WmPartKind os_profile = {.name = "profile", .attach = os_profile_attach, .default_engine = 1};

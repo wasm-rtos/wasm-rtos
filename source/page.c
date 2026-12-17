@@ -1379,4 +1379,5 @@ static int os_page_store_detach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-const WmPartKind os_page_store = {"page store", os_page_store_attach, os_page_store_detach, 0, 1};
+const WmPartKind os_page_store = {.name = "page store", .attach = os_page_store_attach, .detach = os_page_store_detach,
+                                  .default_engine = 1};

@@ -17,5 +17,6 @@ static int os_all_objects_attach(WmEngine* engine, const WmPart* part)
     return 0;
 }
 
-static const WmPartKind os_all_objects_kind = {"all kernel objects", os_all_objects_attach, NULL, 0, 1};
+static const WmPartKind os_all_objects_kind = {.name = "all kernel objects", .attach = os_all_objects_attach,
+                                               .default_engine = 1};
 const WmPart os_all_objects = &os_all_objects_kind;

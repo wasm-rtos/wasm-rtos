@@ -378,5 +378,6 @@ static int os_compressed_store_detach(WmEngine* engine, const WmPart* part)
     return store == NULL ? 0 : os_part_result(os_page_store_remove(store));
 }
 
-const WmPartKind os_compressed_store = {"compressed page store", os_compressed_store_attach, os_compressed_store_detach, 0, 1};
+const WmPartKind os_compressed_store = {.name = "compressed page store", .attach = os_compressed_store_attach,
+                                        .detach = os_compressed_store_detach, .default_engine = 1};
 

@@ -1754,4 +1754,5 @@ static int os_mount_detach(WmEngine* engine, const WmPart* part)
     return os_part_result(os_fs_unmount(((const OsMount*)part)->path));
 }
 
-const WmPartKind os_mount = {"mount", os_mount_attach, os_mount_detach, 0, 1};
+const WmPartKind os_mount = {.name = "mount", .attach = os_mount_attach, .detach = os_mount_detach,
+                             .default_engine = 1};

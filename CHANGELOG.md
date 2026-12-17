@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Devices' ports are objects** (wasm-rtos-vm decision 68, wasm-rtos-hw):
+  the vm and hw submodules move to them. An import the kernel does not
+  know is answered by a function of its own signature, which the engine
+  now writes (`wm_module_import_signature`) instead of the ABI's copy.
+  Every kind's initializer is designated (`.name =`, `.attach =`).
+
 - **The kernel's parts are the default engine's**: every kind is marked
   `default_engine` (wasm-rtos-vm decision 67), so another engine refuses
   them before they change the one kernel. The output and clock ports'

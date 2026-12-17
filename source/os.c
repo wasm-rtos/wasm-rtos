@@ -333,5 +333,6 @@ static int os_loader_attach(WmEngine* engine, const WmPart* part)
     return os_part_result(os_loader_add((const OsLoader*)part));
 }
 
-const WmPartKind os_output_port = {"output port", os_output_attach, os_output_detach, 0, 1};
-const WmPartKind os_loader = {"loader", os_loader_attach, NULL, 0, 1};
+const WmPartKind os_output_port = {.name = "output port", .attach = os_output_attach, .detach = os_output_detach,
+                                   .default_engine = 1};
+const WmPartKind os_loader = {.name = "loader", .attach = os_loader_attach, .default_engine = 1};
