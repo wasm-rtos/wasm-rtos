@@ -5,6 +5,9 @@
  * the first one not touched since the hand last passed it) and keeps the
  * promise that every frame a program was given has a slot to go to.
  *
+ * The interpreter names a frame by its memory and index; which slot holds
+ * its copy is this file's, in a table of the frames stored (not of every
+ * frame a memory has), so its RAM grows with what the stores hold.
  * A frame keeps its slot once stored, so a frame that came back and was
  * only read leaves RAM again without a write; only dirty frames are written.
  * Those go like a log: each to the next free slot after the last one
@@ -21,9 +24,8 @@
  * the RAM budget, but at most OS_PAGE_MAX_WRITES are.
  *
  * Several stores (docs/decisions.md, 10) share one space of slots: each
- * store's slots follow those of the stores added before it, so the
- * interpreter sees a frame's slot as one number and only this file knows
- * which store holds it. A dirty frame goes to the store of the highest
+ * store's slots follow those of the stores added before it, so a frame's
+ * slot is one number and only this file knows which store holds it. A dirty frame goes to the store of the highest
  * priority with a free slot; stores of equal priority take turns. Each
  * store writes like a log from its own head. A store leaves gracefully
  * (its frames come back and go elsewhere) or is lost (the tasks with
@@ -78,6 +80,31 @@ typedef struct OsPageRead
     int status;
 } OsPageRead;
 
+/* Frames a run's slots are kept for together: 4 bytes a frame and a table entry for 64. */
+#define OS_PAGE_COPY_RUN 64U
+
+/* The slots of a run, or, while it is spare, the next spare one. */
+typedef union OsPageRun
+{
+    union OsPageRun* next;
+    uint32_t slots[OS_PAGE_COPY_RUN]; /* OS_PAGE_NO_SLOT where a frame has none */
+} OsPageRun;
+
+/*
+ * The slots of a run of OS_PAGE_COPY_RUN frames of a memory, from frame
+ * run * OS_PAGE_COPY_RUN, taken when the first of them is stored: an entry
+ * of a table of the runs stored (open addressing, Fibonacci hash, linear
+ * probing, entries moved back on delete, at most 3/4 full). Runs and the
+ * table's room are made when frames are reserved, never when a frame
+ * leaves RAM: taking a frame out needs no heap.
+ */
+typedef struct OsPageCopy
+{
+    WmMemory* memory; /* NULL: a free entry */
+    uint32_t run;
+    OsPageRun* slots;
+} OsPageCopy;
+
 /* A store: the host's description, and its slots, first among all the stores' slots. */
 typedef struct OsPageStoreEntry
 {
@@ -119,6 +146,13 @@ typedef struct OsPageState
     uint32_t writes;
     /* A slot whose background read failed: the next read of it is made at once. */
     uint32_t failed_slot;
+    /* The runs of frames stored and their slots: 2^copy_log2 entries (none while copies is NULL), copy_count in use. */
+    OsPageCopy* copies;
+    uint32_t copy_log2;
+    uint32_t copy_count;
+    /* Runs made, in use and spare (a list): as many as the frames reserved may need. */
+    uint32_t runs;
+    OsPageRun* spare;
     WmFramePool frame_pool;
     WmPager pager;
     /* The pool's backing region when it was allocated by the kernel. */
@@ -176,6 +210,201 @@ static OsPageStoreEntry* os_page_entry_named(const OsPageStore* store)
     return NULL;
 }
 
+/* ---- Frames stored: which slot holds a frame's copy ---- */
+
+#define OS_PAGE_COPIES_MIN_LOG2 4U
+
+static uint32_t os_page_copy_home(const WmMemory* memory, uint32_t run, uint32_t log2)
+{
+    uint32_t key = (uint32_t)((uintptr_t)memory >> 3) ^ (run * 0x85EBCA6BUL);
+    return (uint32_t)(key * 2654435769UL) >> (32U - log2);
+}
+
+static OsPageCopy* os_page_copy_find(const WmMemory* memory, uint32_t run)
+{
+    uint32_t mask = 0U;
+    uint32_t at = 0U;
+
+    if (g_page.copies == NULL)
+    {
+        return NULL;
+    }
+    mask = (1UL << g_page.copy_log2) - 1U;
+    for (at = os_page_copy_home(memory, run, g_page.copy_log2); g_page.copies[at].memory != NULL; at = (at + 1U) & mask)
+    {
+        if (g_page.copies[at].memory == memory && g_page.copies[at].run == run)
+        {
+            return &g_page.copies[at];
+        }
+    }
+    return NULL;
+}
+
+/* The slot frame index of memory has its copy in, or OS_PAGE_NO_SLOT: none. */
+uint32_t os_page_frame_slot(const WmMemory* memory, uint32_t index)
+{
+    const OsPageCopy* copy = os_page_copy_find(memory, index / OS_PAGE_COPY_RUN);
+    return copy != NULL ? copy->slots->slots[index % OS_PAGE_COPY_RUN] : OS_PAGE_NO_SLOT;
+}
+
+/* An entry into a free place of the table (it has room). */
+static void os_page_copy_put(const OsPageCopy* copy)
+{
+    uint32_t mask = (1UL << g_page.copy_log2) - 1U;
+    uint32_t at = os_page_copy_home(copy->memory, copy->run, g_page.copy_log2);
+
+    while (g_page.copies[at].memory != NULL)
+    {
+        at = (at + 1U) & mask;
+    }
+    g_page.copies[at] = *copy;
+}
+
+/* The table made anew with 2^log2 entries, those it had put back: 0 when the heap has no room (it stays). */
+static int os_page_copies_resize(uint32_t log2)
+{
+    OsPageCopy* old = g_page.copies;
+    uint32_t old_size = old != NULL ? 1UL << g_page.copy_log2 : 0U;
+    OsPageCopy* table = (OsPageCopy*)calloc((size_t)1U << log2, sizeof(OsPageCopy));
+    uint32_t i = 0U;
+
+    if (table == NULL)
+    {
+        return 0;
+    }
+    g_page.copies = table;
+    g_page.copy_log2 = log2;
+    for (i = 0U; i < old_size; ++i)
+    {
+        if (old[i].memory != NULL)
+        {
+            os_page_copy_put(&old[i]);
+        }
+    }
+    free(old);
+    return 1;
+}
+
+/*
+ * Runs and table room for the frames reserved: n frames of a memory in a
+ * row (those after a former block's) touch at most n / OS_PAGE_COPY_RUN + 2
+ * runs, so the frames reserved and the memories with a pager (one more,
+ * for one being made) bound them. Made
+ * when more are reserved (0: no heap for them), spare ones freed when
+ * fewer are.
+ */
+static int os_page_runs_fit(void)
+{
+    uint32_t need = g_page.reserved / OS_PAGE_COPY_RUN + 2U;
+    uint32_t log2 = OS_PAGE_COPIES_MIN_LOG2;
+    WmMemory* memory = NULL;
+
+    for (memory = wm_memory_next(NULL); memory != NULL; memory = wm_memory_next(memory))
+    {
+        need += 2U;
+    }
+    while (need * 4U > 3UL << log2)
+    {
+        ++log2;
+    }
+    /* The table: larger now, or smaller when it is twice what is needed and its entries fit. */
+    if ((g_page.copies == NULL || log2 > g_page.copy_log2 ||
+         (log2 < g_page.copy_log2 && g_page.copy_count * 4U <= 3UL << log2)) &&
+        !os_page_copies_resize(log2) && (g_page.copies == NULL || log2 > g_page.copy_log2))
+    {
+        return 0;
+    }
+    while (g_page.runs < need)
+    {
+        OsPageRun* run = (OsPageRun*)malloc(sizeof(OsPageRun));
+        if (run == NULL)
+        {
+            return 0;
+        }
+        run->next = g_page.spare;
+        g_page.spare = run;
+        ++g_page.runs;
+    }
+    while (g_page.runs > need && g_page.spare != NULL)
+    {
+        OsPageRun* run = g_page.spare;
+        g_page.spare = run->next;
+        free(run);
+        --g_page.runs;
+    }
+    return 1;
+}
+
+/*
+ * Where the slot of frame index of memory is kept, its run taken from the
+ * spare ones (every slot none) when make and it has none. NULL: no run.
+ */
+static uint32_t* os_page_copy_cell(WmMemory* memory, uint32_t index, int make)
+{
+    OsPageCopy* copy = os_page_copy_find(memory, index / OS_PAGE_COPY_RUN);
+    OsPageCopy entry;
+    uint32_t i = 0U;
+
+    if (copy != NULL || !make)
+    {
+        return copy != NULL ? &copy->slots->slots[index % OS_PAGE_COPY_RUN] : NULL;
+    }
+    /* Reserved frames always have one; this holds only if a host stores more than it reserved. */
+    if (g_page.spare == NULL || (g_page.copy_count + 1U) * 4U > 3UL << g_page.copy_log2)
+    {
+        return NULL;
+    }
+    entry.slots = g_page.spare;
+    g_page.spare = entry.slots->next;
+    for (i = 0U; i < OS_PAGE_COPY_RUN; ++i)
+    {
+        entry.slots->slots[i] = OS_PAGE_NO_SLOT;
+    }
+    entry.memory = memory;
+    entry.run = index / OS_PAGE_COPY_RUN;
+    os_page_copy_put(&entry);
+    ++g_page.copy_count;
+    return &entry.slots->slots[index % OS_PAGE_COPY_RUN];
+}
+
+/* The run of frame index of memory goes back to the spare ones when none of its frames has a slot. */
+static void os_page_copy_tidy(const WmMemory* memory, uint32_t index)
+{
+    OsPageCopy* copy = os_page_copy_find(memory, index / OS_PAGE_COPY_RUN);
+    uint32_t mask = 0U;
+    uint32_t hole = 0U;
+    uint32_t at = 0U;
+
+    for (at = 0U; copy != NULL && at < OS_PAGE_COPY_RUN; ++at)
+    {
+        if (copy->slots->slots[at] != OS_PAGE_NO_SLOT)
+        {
+            return;
+        }
+    }
+    if (copy == NULL)
+    {
+        return;
+    }
+    copy->slots->next = g_page.spare;
+    g_page.spare = copy->slots;
+    mask = (1UL << g_page.copy_log2) - 1U;
+    hole = (uint32_t)(copy - g_page.copies);
+    /* The entries after it move back where their probe passed the hole. */
+    for (at = (hole + 1U) & mask; g_page.copies[at].memory != NULL; at = (at + 1U) & mask)
+    {
+        uint32_t home = os_page_copy_home(g_page.copies[at].memory, g_page.copies[at].run, g_page.copy_log2);
+        if (((at - home) & mask) >= ((at - hole) & mask))
+        {
+            g_page.copies[hole] = g_page.copies[at];
+            hole = at;
+        }
+    }
+    g_page.copies[hole].memory = NULL;
+    g_page.copies[hole].slots = NULL;
+    --g_page.copy_count;
+}
+
 /* Every frame may come to need a slot of its own: the slots of the stores that take frames. */
 static uint32_t os_page_limit(void)
 {
@@ -200,6 +429,13 @@ static int os_page_reserve(void* context, int32_t frames)
         return 0;
     }
     g_page.reserved += (uint32_t)frames;
+    /* The table's room for them now: a frame leaving RAM later needs no heap. */
+    if (!os_page_runs_fit() && frames > 0)
+    {
+        g_page.reserved -= (uint32_t)frames;
+        (void)os_page_runs_fit();
+        return 0;
+    }
     return 1;
 }
 
@@ -505,11 +741,11 @@ static uint32_t os_page_place(uint32_t old, const void* frame, int* out_status)
     }
 }
 
-static int os_page_write(void* context, uint32_t* slot, const uint8_t* frame)
+/* Write frame to a new slot in place of *slot (OS_PAGE_NO_SLOT: none), which says the new one then. */
+static int os_page_write_slot(uint32_t* slot, const uint8_t* frame)
 {
     int status = 0;
     uint32_t index = os_page_place(*slot, frame, &status);
-    (void)context;
     if (index == OS_PAGE_NO_SLOT)
     {
         return status == -WM_ELIMIT ? OS_FAIL(PAGE_STORE_FULL) : OS_FAIL(PAGE_STORE_FAILED);
@@ -518,16 +754,45 @@ static int os_page_write(void* context, uint32_t* slot, const uint8_t* frame)
     return 0;
 }
 
-static int os_page_read(void* context, uint32_t slot, uint8_t* frame)
+static int os_page_read_slot(uint32_t slot, uint8_t* frame)
 {
-    (void)context;
     return os_page_store_read(slot, frame) == 0 ? 0 : os_page_read_error(slot);
 }
 
-static void os_page_drop(void* context, uint32_t slot)
+/* The pager's calls (vm wm.h, WmPager): the frame's slot found in the table, and noted there when it changes. */
+static int os_page_write(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
+{
+    uint32_t* cell = os_page_copy_cell(memory, index, 1);
+    int status = 0;
+    (void)context;
+    if (cell == NULL)
+    {
+        return OS_FAIL(PAGE_STORE_FAILED);
+    }
+    status = os_page_write_slot(cell, frame);
+    if (status != 0)
+    {
+        os_page_copy_tidy(memory, index);
+    }
+    return status;
+}
+
+static int os_page_read(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     (void)context;
-    os_page_free_slot(slot);
+    return os_page_read_slot(os_page_frame_slot(memory, index), frame);
+}
+
+static void os_page_drop(void* context, WmMemory* memory, uint32_t index)
+{
+    uint32_t* cell = os_page_copy_cell(memory, index, 0);
+    (void)context;
+    if (cell != NULL)
+    {
+        os_page_free_slot(*cell);
+        *cell = OS_PAGE_NO_SLOT;
+        os_page_copy_tidy(memory, index);
+    }
 }
 
 static OsPageRead* os_page_read_of(uint32_t slot)
@@ -544,11 +809,12 @@ static OsPageRead* os_page_read_of(uint32_t slot)
     return NULL;
 }
 
-static int os_page_read_start(void* context, uint32_t slot, uint8_t* frame, WmMemory* memory, uint32_t index)
+static int os_page_read_start(void* context, WmMemory* memory, uint32_t index, uint8_t* frame)
 {
     OsPageRead* read = NULL;
     int status = 0;
     uint32_t local = 0U;
+    uint32_t slot = os_page_frame_slot(memory, index);
     OsPageStoreEntry* entry = os_page_entry_of(slot, &local);
     uint32_t i = 0U;
     (void)context;
@@ -561,7 +827,7 @@ static int os_page_read_start(void* context, uint32_t slot, uint8_t* frame, WmMe
     if (entry == NULL || !os_page_io_has(entry->key, OS_PAGE_READ_START) || read == NULL || slot == g_page.failed_slot)
     {
         g_page.failed_slot = OS_PAGE_NO_SLOT;
-        return os_page_read(NULL, slot, frame);
+        return os_page_read_slot(slot, frame);
     }
     read->memory = memory;
     read->index = index;
@@ -579,7 +845,7 @@ static int os_page_read_start(void* context, uint32_t slot, uint8_t* frame, WmMe
     /* The store cannot start another now: read it at once. */
     if (status == -WM_EBUSY)
     {
-        return os_page_read(NULL, slot, frame);
+        return os_page_read_slot(slot, frame);
     }
     if (status != 0)
     {
@@ -599,12 +865,11 @@ static int os_page_store_finish(uint32_t slot)
                                                         : -WM_EIO;
 }
 
-/* Someone needs a frame still being read: the read ends now, and its program may go on. */
-static int os_page_finish(void* context, uint32_t slot)
+/* Someone needs a frame still being read (or written): it ends now, and the program that waits for it may go on. */
+static int os_page_finish_slot(uint32_t slot)
 {
     OsPageRead* read = os_page_read_of(slot);
     int status = 0;
-    (void)context;
 
     if (read == NULL)
     {
@@ -653,7 +918,14 @@ static int os_page_finish_a_write(void)
     return 0;
 }
 
-static int os_page_write_start(void* context, uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index)
+static int os_page_finish(void* context, WmMemory* memory, uint32_t index)
+{
+    (void)context;
+    return os_page_finish_slot(os_page_frame_slot(memory, index));
+}
+
+/* Start writing frame in the background to a new slot in place of *slot, as os_page_write_slot. */
+static int os_page_write_start_slot(uint32_t* slot, const uint8_t* frame, WmMemory* memory, uint32_t index)
 {
     OsPageRead* write = NULL;
     OsPageStoreEntry* entry = NULL;
@@ -669,7 +941,7 @@ static int os_page_write_start(void* context, uint32_t* slot, const uint8_t* fra
     }
     if (write == NULL || g_page.writes == OS_PAGE_MAX_WRITES)
     {
-        return os_page_write(context, slot, frame);
+        return os_page_write_slot(slot, frame);
     }
     chosen = os_page_next_slot(old, 0U);
     if (chosen == OS_PAGE_NO_SLOT)
@@ -681,7 +953,7 @@ static int os_page_write_start(void* context, uint32_t* slot, const uint8_t* fra
     if (!os_page_io_has(entry->key, OS_PAGE_WRITE_START) || !g_page.pool_for_writes)
     {
         os_page_slot_back(old, chosen);
-        return os_page_write(context, slot, frame);
+        return os_page_write_slot(slot, frame);
     }
     write->memory = memory;
     write->index = index;
@@ -705,7 +977,24 @@ static int os_page_write_start(void* context, uint32_t* slot, const uint8_t* fra
     OS_PAGE_FLAG_PUT(write->busy, 0U);
     os_page_slot_back(old, chosen);
     /* The store cannot start another now: write it at once. */
-    return status == -WM_EBUSY ? os_page_write(context, slot, frame) : OS_FAIL(PAGE_STORE_FAILED);
+    return status == -WM_EBUSY ? os_page_write_slot(slot, frame) : OS_FAIL(PAGE_STORE_FAILED);
+}
+
+static int os_page_write_start(void* context, WmMemory* memory, uint32_t index, const uint8_t* frame)
+{
+    uint32_t* cell = os_page_copy_cell(memory, index, 1);
+    int status = 0;
+    (void)context;
+    if (cell == NULL)
+    {
+        return OS_FAIL(PAGE_STORE_FAILED);
+    }
+    status = os_page_write_start_slot(cell, frame, memory, index);
+    if (status != 0 && status != WM_STOP_PAGE)
+    {
+        os_page_copy_tidy(memory, index);
+    }
+    return status;
 }
 
 void os_page_store_done(const OsPageStore* store, uint32_t slot, int status)
@@ -990,7 +1279,7 @@ static void os_page_finish_all(void)
     {
         if (OS_PAGE_FLAG_GET(g_page.reads[i].busy))
         {
-            (void)os_page_finish(NULL, g_page.reads[i].slot);
+            (void)os_page_finish_slot(g_page.reads[i].slot);
         }
     }
 }
@@ -1057,7 +1346,7 @@ int os_page_store_remove(const OsPageStore* store)
         uint32_t frames = wm_memory_frames(memory);
         for (index = 0U; index < frames && status == 0; ++index)
         {
-            if (wm_memory_frame_slot(memory, index) - entry->first < entry->key->slots &&
+            if (os_page_frame_slot(memory, index) - entry->first < entry->key->slots &&
                 wm_memory_frame_unstore(memory, index) != 0)
             {
                 status = -WM_EIO;
@@ -1344,6 +1633,17 @@ void os_page_shutdown(void)
         }
     }
     free(g_page.pool);
+    for (i = 0U; g_page.copies != NULL && i < 1UL << g_page.copy_log2; ++i)
+    {
+        free(g_page.copies[i].slots);
+    }
+    while (g_page.spare != NULL)
+    {
+        OsPageRun* run = g_page.spare;
+        g_page.spare = run->next;
+        free(run);
+    }
+    free(g_page.copies);
     memset(&g_page, 0, sizeof(g_page));
     g_os.page = NULL;
 }

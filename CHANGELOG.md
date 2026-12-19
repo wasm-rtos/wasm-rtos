@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A page store's slots by memory and frame** (decision 28; wasm-rtos-vm decision 71): the engine names a
+  frame by its memory and index, and `page.c` keeps which slot holds it in a table of runs of 64 frames, made
+  when frames are reserved so that taking a frame out of RAM needs no heap; about what the engine's array of
+  slots cost.
+
 - **A page store's slots are an object** (wasm-rtos-vm decisions 68-70): `OsPageStore.io` is an object of
   kind `os_page_io` (`OS_PAGE_WRITE` `i(ib)`, `OS_PAGE_READ` `i(iB)`, optional `OS_PAGE_READ_START` and
   `OS_PAGE_WRITE_START` `i(ih)`, `OS_PAGE_FINISH` `i(i)`, `OS_PAGE_DROP` `v(i)`), native or a .wasm module's

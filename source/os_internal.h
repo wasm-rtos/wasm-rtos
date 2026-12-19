@@ -192,6 +192,8 @@ int os_page_image_load(const OsPageImage* image, WmRuntime* runtime, WmInstance*
 void os_page_image_drop(OsPageImage* image);
 /* Each swapped-out task's state, for a page store that leaves (snapshot.c). */
 int os_swap_images_each(int (*fn)(OsPageImage* image, void* context), void* context);
+/* The slot frame index of memory has its copy in, or 0xFFFFFFFF: none (page.c). */
+uint32_t os_page_frame_slot(const WmMemory* memory, uint32_t index);
 /* The tasks with a frame or state on slots [first, first + count) end with error (snapshot.c). */
 void os_tasks_end_on_slots(uint32_t first, uint32_t count, uint32_t reason);
 /* Frames the store has read in the background go to their programs, which go on. */
