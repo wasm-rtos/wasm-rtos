@@ -259,7 +259,7 @@ static int os_memory_on_slots(WmMemory* memory, uint32_t first, uint32_t count)
 
     for (index = 0U; index < frames; ++index)
     {
-        if (wm_memory_frame_slot(memory, index) - first < count)
+        if (os_page_frame_slot(memory, index) - first < count)
         {
             return 1;
         }

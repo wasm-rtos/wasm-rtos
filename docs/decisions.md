@@ -2622,3 +2622,42 @@ holds and two sharing 8 frames read back what they wrote, normal, all
 paged and under sanitizers. Every test of a store (`page_store`,
 `page_stores`, `page_compressed`, `page_clean`, `task_swap` and others)
 runs through native objects.
+
+## 28. A page store's slots by memory and frame, in runs
+
+The engine names a frame by its memory and index (wasm-rtos-vm decision
+71); which slot holds its copy is the kernel's. `page.c` keeps a table
+of runs of 64 frames of a memory, taken when the first of them is
+stored: an entry (memory, run, slots) in an open-addressing table
+(Fibonacci hash, linear probing, entries moved back on delete, at most
+3/4 full), its 64 slots in an array of their own. A run goes back to
+the spare ones when none of its frames has a slot. Runs and the table's
+room are made when frames are reserved (`os_page_reserve`): the frames
+reserved / 64 + 2 per memory with a pager + 2, as frames of a memory in
+a row touch at most n / 64 + 2 runs; a reservation the heap cannot back
+is refused, and spare runs are freed when fewer frames are reserved.
+Taking a frame out of RAM then needs no heap. The pager's calls look
+the slot up and run the same code as before (`os_page_write_slot`,
+`os_page_write_start_slot`, `os_page_finish_slot`).
+`os_page_frame_slot` replaces `wm_memory_frame_slot` for removing a
+store and for ending the tasks of a lost one.
+
+Why: the engine no longer keeps slots (a pager that computes places
+needs none), so the kernel keeps its own. Made when a frame was first
+stored, a run needed heap to take a frame out: the Black Pill's check
+"short of heap at any amount beside a task left alone, a task never
+waits for ever" failed at 0 bytes free, twice, as the frame that would
+make room could not leave. Made at reservation, as the engine's array
+was, it cannot.
+
+Considered: runs made when first stored (2,672 bytes for 64 MiB
+untouched, but the failure above); spare runs refilled after frames
+leave (no promise: frames from the pool give no heap back); an entry
+per frame stored (526,704 bytes for 16,384 frames stored, 6 times the
+array); runs of 16 (116,976 for the same).
+
+Measured (computer, 64-bit, 4 KiB frames, a memory of 1,024 pages,
+engine and kernel): 80,112 bytes untouched or all stored, against
+82,032 with the engine's array of slots (wasm-rtos-vm decision 71 has
+the table). Kernel tests: 95 of 95, paged 95 of 95, 93 of 93 with
+sanitizers; Black Pill board checks 25 of 25.
