@@ -2687,11 +2687,15 @@ one no program loads (`WM_REASON_NO_LOOP`).
   most used is of the same.
 - **The kernel keeps no place in a program's stack.** A wait that ends
   writes its result into the program's stack, and the kernel kept where, as
-  an offset, also in a saved system. The two loops lay out a function of over
+  an offset, also in a saved system. The two loops laid out a function of over
   250 slots differently: a system saved on one and restored on the other gave
   such a program its answer in another value's slot. The engine says where now
   (`wm_answer`), after a restore too; a saved system is version 4, older ones
   are refused.
+- **A stack is as deep in either loop.** A call takes as much of it in both,
+  and on every chip, so a `stack_size` that is enough for a program on one
+  board is enough on another, and one that recurses without end ends at the
+  same call.
 
 ### Checked
 
