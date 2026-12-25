@@ -111,10 +111,6 @@ void os_shutdown(void)
     {
         g_os.page->shutdown();
     }
-    if (g_os.code != NULL)
-    {
-        g_os.code->shutdown();
-    }
     /* Every part, the last first; the last table takes the shared host functions with it. */
     wm_parts_detach_all();
 

@@ -6,9 +6,9 @@
  * it is found by size and contents, compared byte by byte, so a file that
  * changed is a new program and the processes of the old one keep running
  * it. The module is parsed when the first process of the program needs an
- * instance and freed when none has one (all swapped out or ended); its
- * decoded code is the code cache's, shared like the module. The program
- * goes with its last process.
+ * instance and freed when none has one (all swapped out or ended), what the
+ * interpreter made of its code with it. The program goes with its last
+ * process.
  */
 
 #include "os_kernel.h"

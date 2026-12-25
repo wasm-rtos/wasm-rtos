@@ -67,7 +67,6 @@ only the ready-made ones.
 | `tar.c` | a file system in a tar archive: read only, files mapped where the archive lies |
 | `page.c` | paging: which frame leaves RAM, page stores, the promise of a slot |
 | `compress.c` | a page store in RAM, compressed |
-| `code.c` | code stores: decoded code kept where the processor reads it |
 | `snapshot.c` | a task's snapshot, and swapping it out |
 | `system.c` | the whole system saved and restored (deep sleep) |
 | `profile.c` | the profile of what runs |
@@ -79,8 +78,8 @@ only the ready-made ones.
 `OsState` holds tasks, objects, scheduler state and the optional service
 hooks. `OsPorts` holds the selected clock and output implementations. The
 two port pointers start at empty implementations, keeping the rest of
-the kernel state zero initialized. The file system, code stores and page
-stores have their own state structures in their respective files.
+the kernel state zero initialized. The file system and page stores have
+their own state structures in their respective files.
 
 This state is the host's one kernel, on the default engine: tasks make
 their stores with `wm_store_new`, failures keep their reason there, and

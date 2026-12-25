@@ -739,7 +739,7 @@ computer on the cable (priority 1), a program walking 256 KB:
 
 ## 11. Programs' decoded code in stores the processor reads
 
-**Decided and built (2026-11-21).**
+**Decided and built (2026-11-21). Gone (2026-12-25): decision 29.**
 
 ### Problem
 
@@ -2661,3 +2661,142 @@ engine and kernel): 80,112 bytes untouched or all stored, against
 82,032 with the engine's array of slots (wasm-rtos-vm decision 71 has
 the table). Kernel tests: 95 of 95, paged 95 of 95, 93 of 93 with
 sanitizers; Black Pill board checks 25 of 25.
+
+## 29. The engine's two loops; code stores go
+
+**Decided and built (2026-12-25).**
+
+The engine has two loops, each a part a host lists (wasm-rtos-vm decision
+73): `wm_loop_tape` translates a module when it loads, `wm_loop_place` runs
+the module's bytes as they are. The kernel is the same with either; without
+one no program loads (`WM_REASON_NO_LOOP`).
+
+### What changed
+
+- **Code stores go** (decision 11), `code.c` and the scheduler's writing of
+  images with them. The engine makes no code while a program runs, so there
+  is no cache of it to back with images. What they gave, a program's code out
+  of RAM, the loop in place gives without a store: it runs from flash, four
+  to five times slower than the tape. A tape kept in flash would give both;
+  open, until a board needs it.
+- **Idle tasks are run as any** (the engine's decision 21 went): there is no
+  code they could make.
+- **A stack's size is for everything on it.** `stack_size` was for values,
+  with a table of frames beside it; now it bounds values, locals and return
+  addresses together, and what `os_task_get_memory_usage` reports as the
+  most used is of the same.
+- **The kernel keeps no place in a program's stack.** A wait that ends
+  writes its result into the program's stack, and the kernel kept where, as
+  an offset, also in a saved system. The two loops laid out a function of over
+  250 slots differently: a system saved on one and restored on the other gave
+  such a program its answer in another value's slot. The engine says where now
+  (`wm_answer`), after a restore too; a saved system is version 4, older ones
+  are refused.
+- **A stack is as deep in either loop.** A call takes as much of it in both,
+  and on every chip, so a `stack_size` that is enough for a program on one
+  board is enough on another, and one that recurses without end ends at the
+  same call.
+
+### Checked
+
+The tests, 93, in each loop: as they are, every memory paged, and 92 of them
+sanitized. `system_snapshot` saves nine programs that wait in every way a
+program can and restores them after every millisecond, 73 times, each time on
+the other loop; one of them waits in a function of 303 values and above it,
+which failed before `wm_answer`. `snapshot_portable` moves a program after
+every slice, 6,054 times, to a kernel started anew with the other loop. Two
+tests went with what they tested: `code_store`, `idle_in_place`.
+
+### Measured
+
+A firmware with every kind of object, processes, WASI, paging and a page
+store for a Cortex-M4 (bytes; before: the register loop, or in place):
+
+| | Flash, `-O2` | Flash, `-Os` | Static RAM |
+|---|---:|---:|---:|
+| Register loop, before | 137,527 | 109,207 | 2,376 |
+| Tape | 126,807 | 103,727 | 2,116 |
+| In place, before | 102,943 | 83,839 | 2,156 |
+| In place | 100,623 | 83,207 | 2,116 |
+
+What a program takes besides its own memory, with 32-bit pointers (bytes;
+before: with its records in the code cache after 20 slices):
+
+| Program | Before | Tape | In place |
+|---|---:|---:|---:|
+| CoreMark, 12.4 KB | 22,805 | 11,542 | 6,825 |
+| matrices, 2.9 KB | 8,219 | 4,169 | 2,159 |
+| SHA-256, 1.2 KB | 3,736 | 2,263 | 1,500 |
+| `snapshot_portable`, 1.3 KB | 4,281 | 2,261 | 1,759 |
+| `system_snapshot`, 5.1 KB | 5,124 | 5,613 | 3,490 |
+
+The last runs one of the module's ten entries: before, only what ran was
+decoded; now the whole module is, when it loads.
+
+On the computer, `-O2`, under the kernel: CoreMark's program 4.85 ms before,
+4.48 on the tape, 17.0 in place, for the same 12,401,098 instructions in the
+same 1,241 slices. CoreMark swapped out and back: 43 and 258 us before, 59 and
+185 on the tape, 40 and 65 in place. The deepest use of the C stack, a program
+that starts another from a file: 2.1 KiB on the tape, 1.8 in place, about 2.5
+before (Cortex-M4).
+
+A Black Pill (STM32F411, 100 MHz), the board checks' firmware, 25 of 25 passed
+in each:
+
+| | Before | Tape | In place |
+|---|---:|---:|---:|
+| CoreMark | 11.00 | 12.25 | 3.08 |
+| fib(24), ms | 304 | 276 | 929 |
+| 500 round trips through queues, ms | 59 | 53 | 68 |
+| Flash, bytes | 214,440 | 202,536 | 176,552 |
+| Small programs at once | 11 | 10 | 12 |
+
+An ESP32 (240 MHz, code from flash, one layout), 26 of 26 in each:
+
+| | Before | Tape | In place |
+|---|---:|---:|---:|
+| CoreMark | 14.57 | 18.46 | 5.56 |
+| fib(24), ms | 194 | 167 | 498 |
+| Flash, bytes | 465,056 | 448,632 | 421,128 |
+| Small programs at once | 24 | 20 | 24 |
+
+The tape holds fewer small programs: each of these is a module of its own with
+many entries, translated whole for one of them.
+
+Four programs, one working, two talking through a queue, one waiting in a
+function of 303 values, went as a saved system between each of those boards and
+a computer with the other loop, and between the two boards, one on each loop
+and then the other way round, every 1, 3 or 10 ms: 36 journeys, 1,908 moves,
+the results of a run in one go each time.
+
+## 30. Tasks of the same bytes share a module
+
+**Decided and built (2026-12-25).**
+
+A module is code; what a program changes is its instance's: that is how
+WebAssembly divides them. Processes of one program have shared its module since
+decision 9; tasks the host creates (`os_task_create`) each loaded their own.
+With the tape, which translates a whole module when it loads, that took RAM: 20
+small tasks fit an ESP32 where 24 did before decision 29.
+
+Now they share one, kept with a count of its holders (`OsSharedModule`,
+`load.c`), found by where the bytes lie and their size. Not by contents, as
+programs are: the host owns these bytes, and only the same place is sure to be
+there as long as a task of it is.
+
+- The host leaves the bytes unchanged until the last task created from them is
+  deleted; before, each task needed them as long as it lived.
+- A module is charged to no task (`interpreter_bytes`), as a process's is.
+
+Considered: looking for another task in the list that has the module, with no
+count. Wrong: a task being made is not in the list yet, and short of heap it
+has another swapped out, which then freed the module under it. `task_swap` makes
+a task at 129 amounts of heap beside another of the same bytes; with the count
+broken the memory checker stops it.
+
+Small tasks of one module at once, on the boards:
+
+| | Before 29 | Tape, 29 | Tape | In place, 29 | In place |
+|---|---:|---:|---:|---:|---:|
+| Black Pill | 11 | 10 | 16 | 12 | 16 |
+| ESP32 | 24 | 20 | 33 | 24 | 34 |

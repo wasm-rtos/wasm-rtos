@@ -452,16 +452,6 @@ int os_task_read_snapshot(OsTaskHandle task, OsSnapshotRead read, void* context)
 /* A background read or write of an added store ended (os_page_read_done and os_page_write_done are the first store's). */
 void os_page_store_done(const OsPageStore* store, uint32_t slot, int status);
 
-/*
- * Write the image of one loaded program that has none, and map it: what
- * the scheduler does when no task is ready and none is due within
- * OS_CODE_QUIET_MS. Writing takes a while (128 ms
- * for CoreMark's on an ESP32), so a host whose tasks are never all waiting
- * calls it where a pause suits it. 0: one written;
- * -WM_EEMPTY: none waits for one.
- */
-int os_code_store_write_pending(void);
-
 uint32_t os_task_get_last_wait_value(OsTaskHandle task);
 
 int os_task_notify(

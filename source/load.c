@@ -132,9 +132,63 @@ WmMemory* os_task_kept_memory(OsTaskHandle task)
     return task->store != NULL && task->wasm_instance == NULL ? wm_store_memory(task->store, 0U) : NULL;
 }
 
+/* One more hold on the module tasks of the host share for these bytes, loaded by the first. */
+static int os_shared_module_take(OsTaskHandle task, const uint8_t* bytes, uint32_t size)
+{
+    OsSharedModule* shared = g_os.shared_modules;
+    int result = 0;
+
+    /* The same place, not the same contents: the host keeps the bytes there as long as a task of them is left. */
+    while (shared != NULL && (shared->bytes != bytes || shared->size != size))
+    {
+        shared = shared->next;
+    }
+    if (shared == NULL)
+    {
+        if ((shared = (OsSharedModule*)calloc(1U, sizeof(*shared))) == NULL)
+        {
+            return OS_FAIL(MODULE_OUT_OF_MEMORY);
+        }
+        if ((result = wm_module_load(&shared->module, NULL, bytes, size)) != 0)
+        {
+            free(shared);
+            return result;
+        }
+        shared->bytes = bytes;
+        shared->size = size;
+        shared->next = g_os.shared_modules;
+        g_os.shared_modules = shared;
+    }
+    ++shared->references;
+    task->shared_module = shared;
+    task->wasm_module = shared->module;
+    return 0;
+}
+
+/* The task's hold let go, its instances gone: the module goes with the last one. */
+static void os_shared_module_release(OsTaskHandle task)
+{
+    OsSharedModule* shared = task->shared_module;
+    OsSharedModule** link = &g_os.shared_modules;
+
+    task->shared_module = NULL;
+    if (shared == NULL || --shared->references > 0U)
+    {
+        return;
+    }
+    while (*link != shared)
+    {
+        link = &(*link)->next;
+    }
+    *link = shared->next;
+    wm_module_free(shared->module);
+    free(shared);
+}
+
 /*
  * The task's module: its program's, shared with the program's other
- * processes, or parsed for it alone (a task the host created).
+ * processes; or, for a task the host created, one it shares with the
+ * others created from the same bytes (decision 30).
  */
 static int os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes, uint32_t wasm_size)
 {
@@ -147,8 +201,7 @@ static int os_task_load_module(OsTaskHandle task, const uint8_t* wasm_bytes, uin
         }
         return 0;
     }
-    /* The task's own: in its store, charged to it. */
-    return wm_module_load(&task->wasm_module, task->store, wasm_bytes, wasm_size);
+    return os_shared_module_take(task, wasm_bytes, wasm_size);
 }
 
 static int os_task_build(
@@ -172,10 +225,10 @@ static int os_task_build(
     kept = task->swapped ? os_task_kept_memory(task) : NULL;
 
     /*
-     * At most: the stack starts small and grows as calls need (vm decision 27). Frames: one per 64 bytes of
-     * stack, enough for calls that keep a few values each.
+     * At most stack_size bytes, values and return addresses together, so no room beside it for the latter: the
+     * stack starts small and grows as calls need (vm decision 27).
      */
-    task->wasm_runtime = wm_runtime_new(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
+    task->wasm_runtime = wm_runtime_new(task->store, stack_size, 0U);
     if (task->wasm_runtime == NULL)
     {
         return -WM_ENOMEM;
@@ -272,8 +325,7 @@ int os_task_create_wasm(
     /*
      * Short of RAM: a task left alone swaps out and the task is built again, on the memory its store kept if it
      * has one; back from swap its state is read in the same try, so short of RAM there it gets room too
-     * (decision 19). The code cache is the interpreter's: it gives up records itself, one at a time, for what
-     * it makes, the tail a swap-out writes by included.
+     * (decision 19).
      */
     for (;;)
     {
@@ -512,9 +564,9 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
         (void)os_task_stack_peak(task);
     }
     /*
-     * The store frees the rest in its order (decision 18): the instances (a loader's too), the runtime and the
-     * module the task parsed for itself; then its memories unless they are kept. A program's module is the
-     * program's, freed after its last instance.
+     * The store frees the rest in its order (decision 18): the instances (a loader's too) and the runtime; then
+     * its memories unless they are kept. A program's module is the program's, freed after its last instance;
+     * one tasks of the host share goes with the last of them.
      */
     if (task->store != NULL)
     {
@@ -525,6 +577,7 @@ void os_task_drop_wasm(OsTaskHandle task, uint8_t keep_memory)
             wm_memory_free(memory);
         }
     }
+    os_shared_module_release(task);
     /* RAM given up for good wakes those that wait for it; a swap-in that failed gave back only what it took. */
     if (!keep_memory || !task->swapped)
     {
