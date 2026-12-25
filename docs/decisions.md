@@ -2761,5 +2761,6 @@ many entries, translated whole for one of them.
 
 Four programs, one working, two talking through a queue, one waiting in a
 function of 303 values, went as a saved system between each of those boards and
-a computer with the other loop, every 1, 3 or 10 ms: 24 journeys, 1,272 moves,
+a computer with the other loop, and between the two boards, one on each loop
+and then the other way round, every 1, 3 or 10 ms: 36 journeys, 1,908 moves,
 the results of a run in one go each time.
