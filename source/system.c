@@ -18,8 +18,8 @@
 #include "os_kernel.h"
 
 #define OS_SYSTEM_MAGIC 0x31535257U /* "WRS1" */
-/* 3: a task's open files are always written, none without a file system (decision 20). */
-#define OS_SYSTEM_VERSION 3U
+/* 4: where a wait's answer goes is in the engine's part (wm_answer), not here as a place in a stack. */
+#define OS_SYSTEM_VERSION 4U
 #define OS_SYSTEM_FEATURE_PROCESSES 1U
 /* Processes are there once a host adds them: a system saved with them is read only where they are. */
 #define OS_SYSTEM_FEATURES (g_os.proc != NULL ? OS_SYSTEM_FEATURE_PROCESSES : 0U)
@@ -637,7 +637,6 @@ static void os_system_save_task(OsSystemStream* stream, OsTaskHandle task)
     os_system_put32(stream, task->wait_for_all);
     os_system_put32(stream, task->wait_has_timeout);
     os_system_put32(stream, task->wait_has_return_slot);
-    os_system_put32(stream, task->wait_return_offset);
     os_system_put32(stream, (uint32_t)task->wait_return_kind);
     os_system_put32(stream, task->last_wait_value);
     os_system_put32(stream, (uint32_t)task->last_wait_status);
@@ -1362,7 +1361,6 @@ static void os_system_restore_task(OsSystemStream* stream, OsTaskHandle task, Os
     task->wait_for_all = (uint8_t)os_system_get_max(stream, 1U);
     task->wait_has_timeout = (uint8_t)os_system_get_max(stream, 1U);
     task->wait_has_return_slot = (uint8_t)os_system_get_max(stream, 1U);
-    task->wait_return_offset = os_system_get32(stream);
     task->wait_return_kind = (OsWaitReturnKind)os_system_get_max(stream, (uint32_t)OS_WAIT_RETURN_ABI);
     task->last_wait_value = os_system_get32(stream);
     task->last_wait_status = (int)os_system_get32(stream);

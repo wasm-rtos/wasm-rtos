@@ -739,7 +739,7 @@ computer on the cable (priority 1), a program walking 256 KB:
 
 ## 11. Programs' decoded code in stores the processor reads
 
-**Decided and built (2026-11-21).**
+**Decided and built (2026-11-21). Gone (2026-12-25): decision 29.**
 
 ### Problem
 
@@ -2661,3 +2661,77 @@ engine and kernel): 80,112 bytes untouched or all stored, against
 82,032 with the engine's array of slots (wasm-rtos-vm decision 71 has
 the table). Kernel tests: 95 of 95, paged 95 of 95, 93 of 93 with
 sanitizers; Black Pill board checks 25 of 25.
+
+## 29. The engine's two loops; code stores go
+
+**Decided and built (2026-12-25).**
+
+The engine has two loops, each a part a host lists (wasm-rtos-vm decision
+73): `wm_loop_tape` translates a module when it loads, `wm_loop_place` runs
+the module's bytes as they are. The kernel is the same with either; without
+one no program loads (`WM_REASON_NO_LOOP`).
+
+### What changed
+
+- **Code stores go** (decision 11), `code.c` and the scheduler's writing of
+  images with them. The engine makes no code while a program runs, so there
+  is no cache of it to back with images. What they gave, a program's code out
+  of RAM, the loop in place gives without a store: it runs from flash, four
+  to five times slower than the tape. A tape kept in flash would give both;
+  open, until a board needs it.
+- **Idle tasks are run as any** (the engine's decision 21 went): there is no
+  code they could make.
+- **A stack's size is for everything on it.** `stack_size` was for values,
+  with a table of frames beside it; now it bounds values, locals and return
+  addresses together, and what `os_task_get_memory_usage` reports as the
+  most used is of the same.
+- **The kernel keeps no place in a program's stack.** A wait that ends
+  writes its result into the program's stack, and the kernel kept where, as
+  an offset, also in a saved system. The two loops lay out a function of over
+  250 slots differently: a system saved on one and restored on the other gave
+  such a program its answer in another value's slot. The engine says where now
+  (`wm_answer`), after a restore too; a saved system is version 4, older ones
+  are refused.
+
+### Checked
+
+The tests, 93, in each loop: as they are, every memory paged, and 92 of them
+sanitized. `system_snapshot` saves nine programs that wait in every way a
+program can and restores them after every millisecond, 73 times, each time on
+the other loop; one of them waits in a function of 303 values and above it,
+which failed before `wm_answer`. `snapshot_portable` moves a program after
+every slice, 6,054 times, to a kernel started anew with the other loop. Two
+tests went with what they tested: `code_store`, `idle_in_place`.
+
+### Measured
+
+A firmware with every kind of object, processes, WASI, paging and a page
+store for a Cortex-M4 (bytes; before: the register loop, or in place):
+
+| | Flash, `-O2` | Flash, `-Os` | Static RAM |
+|---|---:|---:|---:|
+| Register loop, before | 137,527 | 109,207 | 2,376 |
+| Tape | 126,807 | 103,727 | 2,116 |
+| In place, before | 102,943 | 83,839 | 2,156 |
+| In place | 100,623 | 83,207 | 2,116 |
+
+What a program takes besides its own memory, with 32-bit pointers (bytes;
+before: with its records in the code cache after 20 slices):
+
+| Program | Before | Tape | In place |
+|---|---:|---:|---:|
+| CoreMark, 12.4 KB | 22,805 | 11,542 | 6,825 |
+| matrices, 2.9 KB | 8,219 | 4,169 | 2,159 |
+| SHA-256, 1.2 KB | 3,736 | 2,263 | 1,500 |
+| `snapshot_portable`, 1.3 KB | 4,281 | 2,261 | 1,759 |
+| `system_snapshot`, 5.1 KB | 5,124 | 5,613 | 3,490 |
+
+The last runs one of the module's ten entries: before, only what ran was
+decoded; now the whole module is, when it loads.
+
+On the computer, `-O2`, under the kernel: CoreMark's program 4.85 ms before,
+4.48 on the tape, 17.0 in place, for the same 12,401,098 instructions in the
+same 1,241 slices. CoreMark swapped out and back: 43 and 258 us before, 59 and
+185 on the tape, 40 and 65 in place. The deepest use of the C stack, a program
+that starts another from a file: 2.1 KiB on the tape, 1.8 in place, about 2.5
+before (Cortex-M4). The boards were not run yet.

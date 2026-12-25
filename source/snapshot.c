@@ -509,10 +509,9 @@ int os_task_swap_in(OsTaskHandle task)
         os_task_continue_from_snapshot(task);
     }
     task->swapped = 0U;
-    if (task->swap_return_pending && task->swap_return_offset <= os_task_stack_bytes(task) - sizeof(uint32_t))
+    if (task->swap_return_pending)
     {
-        memcpy(wm_runtime_stack(task->wasm_runtime, NULL) + task->swap_return_offset, &task->swap_return_value,
-               sizeof(uint32_t));
+        *wm_answer(task->wasm_runtime) = task->swap_return_value;
     }
     task->swap_return_pending = 0U;
     os_swap_discard(task);

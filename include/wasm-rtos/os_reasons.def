@@ -26,7 +26,6 @@ WM_REASON(PAGE_STORE_FAILED, ENOMEM, "exhaustion: the page store could not move 
 WM_REASON(PAGE_READ_FAILED, EIO, "page store: a frame could not be read")
 WM_REASON(PAGE_STORE_GONE, EIO, "page store gone")
 WM_REASON(RUNTIME_NOT_RECREATED, EIO, "cannot recreate the runtime")
-WM_REASON(CODE_STORE_FAILED, ENOMEM, "exhaustion: the code store could not be written")
 WM_REASON(PROCESS_LIMIT, ELIMIT, "process limit reached")
 WM_REASON(ON_ITS_WAY, EBUSY, "a transfer or page is on its way: try after the next slice")
 WM_REASON(STREAM_MISMATCH, EMISMATCH, "the stream does not fit this system")

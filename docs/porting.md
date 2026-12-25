@@ -11,8 +11,8 @@ library: `hw/docs/porting.md`.
 The kernel, the devices and the interpreter run on the C stack of whatever
 calls `os_schedule`. Programs' own calls do not use it (they live in the
 interpreter's stack, `OS_DEFAULT_STACK_SIZE`), but the kernel's work for
-them does: a program that starts another from a file whose code is decoded
-on the way is the deepest, about 2.5 KiB on a Cortex-M4 at `-O2` by GCC's
+them does: a program that starts another from a file is the deepest, about
+2.1 KiB on a Cortex-M4 with the tape and 1.8 KiB in place, at `-O2` by GCC's
 call graph (`-fcallgraph-info=su`). Host functions of your own add their
 frames on top. Give it 4 KiB or more.
 

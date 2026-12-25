@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The interpreter's two loops** (decision 29; wasm-rtos-vm decision 73): a system lists `wm_loop_tape` (fast) or
+  `wm_loop_place` (small) where it listed `wm_fast`, and no program loads without one. A task or a whole system
+  saved on one goes on on the other. A program takes about half the RAM it did. **Gone**: code stores
+  (`OsCodeStore`, `os_code_store_priority`, `os_code_store_get_stats`, `OS_CODE_MAX_STORES`, `OS_CODE_QUIET_MS`),
+  as the interpreter has no code images. `stack_size` bounds values and calls together. A saved system is
+  version 4: where a wait's answer goes is the interpreter's to say (`wm_answer`), not an offset in a stack.
+
 - **A page store's slots by memory and frame** (decision 28; wasm-rtos-vm decision 71): the engine names a
   frame by its memory and index, and `page.c` keeps which slot holds it in a table of runs of 64 frames, made
   when frames are reserved so that taking a frame out of RAM needs no heap; about what the engine's array of

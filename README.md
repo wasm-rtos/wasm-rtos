@@ -111,9 +111,10 @@ the objects programs share (`os_all_objects`, or `os_queues`,
 `os_mutexes`...), WASI (`os_wasi`), a file system (`OsMount`, `OsTar`),
 processes (`os_processes`; not listed, `os_task_spawn*` answer
 `-WM_EUNSUPPORTED` and the guest's `proc` spawn, wait and kill
-`-WR_EUNSUPPORTED`), paging and swap (`OsPageStore`), code images
-(`OsCodeStore`), the interpreter's register loop and paging (`wm_fast`,
-`wm_paging`), the board (hw), tables of host functions (`WmHostImports`).
+`-WR_EUNSUPPORTED`), paging and swap (`OsPageStore`), the loop programs
+run in (`wm_loop_tape` or `wm_loop_place`: without one no program loads)
+and the interpreter's paging (`wm_paging`), the board (hw), tables of host
+functions (`WmHostImports`).
 Each part is a constant structure whose first field is its kind (or the
 kind alone), the list pointers to them. The file system needs 32-bit
 pointers: a host on an 8-bit chip lists none. The kernel is one per host,
@@ -126,7 +127,7 @@ A port detached alone clears only itself: one attached since stays.
 static const OsClockPort clock = { &os_clock_port, board_now_ms, NULL, NULL, NULL };
 static const OsTar apps = { &os_tar, "/apps", apps_tar, sizeof(apps_tar) };
 static const WmPart* const system_parts[] = {
-    &wm_fast, &wm_paging, &os_all_objects, &os_wasi.part, &os_processes,
+    &wm_loop_tape, &wm_paging, &os_all_objects, &os_wasi.part, &os_processes,
     &clock.part, &apps.part,
     &board.part,                                /* a WmPartList: the board's ports and devices */
 };
@@ -192,9 +193,10 @@ typedef struct OsValue
 int      os_init(const WmPart* const* parts, uint32_t count);   /* the kernel, then the parts in order */
 void     os_shutdown(void);                                /* detaches every part, the last first */
 int      os_schedule(void);   /* run the programs, a slice at a time */
-/* Parts of the interpreter (wasm-rtos-vm): wm_fast, its register loop, programs 2-3 times faster
- * (not listed: they run in place, it is not linked); wm_paging, memory in frames when the heap has
- * no block that large (a page store brings it in; not listed: memory is one block). */
+/* Parts of the interpreter (wasm-rtos-vm). One of its loops: wm_loop_tape, programs translated when
+ * they load and 4-5 times faster, or wm_loop_place, their bytes run as they are, from flash, less
+ * flash and RAM; a program saved on one goes on on the other. wm_paging, memory in frames when the
+ * heap has no block that large (a page store brings it in; not listed: memory is one block). */
 
 /* The board's millisecond clock; arm_wakeup and cancel_wakeup, both or neither, let the board sleep until due. */
 typedef uint32_t (*OsClockNowMsFunction)(void* context);
@@ -447,36 +449,6 @@ uint8_t  os_task_is_swapped(OsTaskHandle task);
 void     os_memory_freed(void);
 ```
 
-### Code in flash
-
-A code store keeps decoded code in storage the processor reads (flash,
-PSRAM), written while nothing runs; programs and the libraries a loader
-links to them then run their code from there with no RAM for it.
-
-```c
-typedef struct OsCodeStore
-{
-    WmPart part;           /* os_code_store; brings in the register loop */
-    uint32_t priority;
-    void* context;
-    const uint8_t* base;   /* where the processor reads it */
-    uint32_t size;
-    uint32_t erase_size;
-    int      (*erase)(void* context, uint32_t offset, uint32_t size);
-    int      (*write)(void* context, uint32_t offset, const void* data, uint32_t size);
-} OsCodeStore;
-typedef struct OsCodeStoreStats
-{
-    uint32_t priority;
-    uint32_t size;
-    uint32_t used;   /* bytes of images and their headers */
-    uint32_t images; /* images in it, of this firmware or an older one */
-    uint32_t mapped; /* modules mapped from it since the store was added */
-} OsCodeStoreStats;
-int      os_code_store_priority(const OsCodeStore* store, uint32_t priority);
-int      os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out_stats);
-```
-
 ### Snapshots and deep sleep
 
 ```c
@@ -500,14 +472,14 @@ int      os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find
 ```c
 typedef struct OsTaskMemoryUsage
 {
-    uint32_t stack_bytes;            /* interpreter value stack now: it grows as calls need */
+    uint32_t stack_bytes;            /* interpreter stack now, values and calls: it grows as calls need */
     uint32_t stack_limit_bytes;      /* what it may grow to: the size the task was given */
     uint32_t stack_peak_bytes;       /* the most of it the task has used, also after it ends */
     uint32_t linear_memory_bytes;    /* the program's linear memory, with spare room from memory.grow */
     uint32_t resident_memory_bytes;  /* the part of it in RAM now: all of it, or the pages touched when paged */
     uint32_t stored_memory_bytes;    /* the part of it only a page store holds */
     uint32_t block_memory_bytes;     /* with a page store: all of it while it is one block, reached at full speed; else 0 */
-    uint32_t code_bytes;             /* its module's predecoded code made so far (a cache tasks share, not in interpreter_bytes) */
+    uint32_t code_bytes;             /* what the loop made of its module's code, beside the module's bytes */
     uint32_t interpreter_bytes;      /* all interpreter allocations, see above */
     uint32_t interpreter_peak_bytes; /* the most interpreter_bytes has been */
     uint32_t image_bytes;            /* kernel copy of the module; 0 when it runs in place or the host owns it */

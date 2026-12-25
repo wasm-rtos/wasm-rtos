@@ -9,8 +9,6 @@ OS_APP_KEY_ICON
 OS_APP_KEY_NAME
 OS_APP_KEY_REQUIRES
 OS_APP_KEY_STACK_SIZE
-OS_CODE_MAX_STORES
-OS_CODE_QUIET_MS
 OS_HOST_ARG
 OS_HOST_CHECK_ADDR
 OS_HOST_COPY_FROM
@@ -66,8 +64,6 @@ OsClockArmWakeupFunction
 OsClockCancelWakeupFunction
 OsClockNowMsFunction
 OsClockPort
-OsCodeStore
-OsCodeStoreStats
 OsCompressedStore
 OsEventGroup
 OsEventGroupHandle
@@ -105,8 +101,6 @@ WM_REASON
 os_clock_is_tickless
 os_clock_poll
 os_clock_wakeup
-os_code_store_get_stats
-os_code_store_priority
 os_get_last_error_phase
 os_get_last_error_result
 os_get_last_error_status

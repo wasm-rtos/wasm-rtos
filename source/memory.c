@@ -52,9 +52,7 @@ int os_task_get_memory_usage(OsTaskHandle task, OsTaskMemoryUsage* out_usage)
     out_usage->stack_limit_bytes = task->stack_size;
     if (task->wasm_runtime != NULL)
     {
-        /* The interpreter keeps two guard slots around the stack. */
-        (void)wm_runtime_stack(task->wasm_runtime, &out_usage->stack_bytes);
-        out_usage->stack_bytes += 2U * (uint32_t)sizeof(uint32_t);
+        out_usage->stack_bytes = os_task_stack_bytes(task);
         out_usage->linear_memory_bytes = os_task_linear_memory_size(task);
         out_usage->resident_memory_bytes = os_task_resident_memory_size(task);
         out_usage->stored_memory_bytes = task->wasm_instance != NULL && wm_instance_memory(task->wasm_instance) != NULL

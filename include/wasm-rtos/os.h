@@ -26,13 +26,14 @@ extern const WmReasonTexts os_error_texts;
 /*
  * A system is the list of parts its host gives os_init (wm.h, decision 35
  * of the engine), and a build carries only what the list names: the
- * kernel's objects, WASI, processes, a file system, page and code stores,
- * a profile; the interpreter's register loop (wm_fast) and paging
+ * kernel's objects, WASI, processes, a file system, page stores, a
+ * profile; the loop the interpreter runs programs in (wm_loop_tape, fast,
+ * or wm_loop_place, small: without one no program loads) and its paging
  * (wm_paging); the board's ports and devices (hw.h); tables of host
  * functions (WmHostImports). Each is a constant structure whose first
- * field is its kind, or a kind alone (wm_fast, os_processes); the list is
- * pointers to them. A part attached later (wm_part_attach) is seen by
- * programs made after it.
+ * field is its kind, or a part alone (wm_loop_tape, os_processes); the
+ * list is pointers to them. A part attached later (wm_part_attach) is seen
+ * by programs made after it.
  */
 /* Finite delays, timeouts, and timer periods must not exceed INT32_MAX. */
 #define OS_WAIT_FOREVER UINT32_MAX
@@ -131,7 +132,6 @@ typedef enum OsTaskExitReason
 
 typedef enum OsTaskPriority
 {
-    /* Makes no predecoded code of its own: uses others', runs the rest in place (vm decision 21). */
     OS_TASK_PRIORITY_IDLE = 0,
     OS_TASK_PRIORITY_LOW = 1,
     OS_TASK_PRIORITY_NORMAL = 5,
@@ -193,9 +193,10 @@ void os_shutdown(void);
 /*
  * Interpreter stack size. Whoever creates a task may pass stack_size; 0 takes
  * the size the program asks for in its "wasm-rtos.app" custom section, and
- * without one OS_DEFAULT_STACK_SIZE (8 KiB). A program overflowing its stack
- * traps with "stack overflow"; os_task_get_memory_usage reports the most it
- * has used (stack_peak_bytes).
+ * without one OS_DEFAULT_STACK_SIZE (8 KiB): what its values, locals and
+ * calls may take together. A program that needs more traps with
+ * "call stack exhausted"; os_task_get_memory_usage reports the most it has
+ * used (stack_peak_bytes).
  *
  * A program describes itself in a "wasm-rtos.app" custom section: records
  * of a key byte, a LEB128 length and that many bytes. Unknown keys are
@@ -299,10 +300,10 @@ extern const WmPart os_queues, os_mutexes, os_semaphores, os_events, os_timers, 
  * platform dependency; a board, the browser or a test lists a clock port
  * or drives time itself with os_tick()), OsOutputPort (not listed: the C
  * library's stdout), OsLoader (up to OS_MAX_LOADERS, 4), OsProfile,
- * OsPageStore, OsCompressedStore and OsCodeStore.
+ * OsPageStore and OsCompressedStore.
  */
 extern const WmPartKind os_clock_port, os_output_port, os_loader, os_profile, os_page_store, os_page_io,
-    os_compressed_store, os_code_store;
+    os_compressed_store;
 /*
  * A page store keeps frames compressed in RAM, in region (bytes long,
  * 4-byte aligned; docs/decisions.md, 12), best at a priority above slower
@@ -455,8 +456,8 @@ void os_profile_report(void (*line)(void* context, const char* text), void* cont
  * return -WM_ELIMIT.
  *
  * Processes of the same program share it: its bytes and its parsed module
- * (with the decoded code) are loaded once, and each process has its own
- * instance, memory and stack. A program is found by its contents, compared
+ * (with what the loop made of its code) are loaded once, and each process
+ * has its own instance, memory and stack. A program is found by its contents, compared
  * byte by byte, so os_task_spawn copies the bytes only when no loaded
  * program has them, and the program goes with its last process.
  *
@@ -639,9 +640,9 @@ int os_system_restore(OsSnapshotRead read, void* context, OsModuleFind find, voi
  * have come already or never come: a late one could meet a new read of the
  * same slot. Meanwhile only the program that touched the frame waits, and
  * the others run. 0: read at once; -WM_EBUSY: it cannot start another read
- * now, and the kernel reads the frame at once with read. Only predecoded
- * code waits: code run in place (WM_PREDECODE off, or a build too large to
- * predecode) reads frames at once.
+ * now, and the kernel reads the frame at once with read. A call a host
+ * function makes back into the program does not wait: it reads frames at
+ * once.
  *
  * write_start, the same for writes: start writing frame to slot and return
  * -WM_EINPROGRESS, then call os_page_write_done when the write ends. The
@@ -731,54 +732,6 @@ typedef struct OsPageStats
 int os_page_get_stats(OsPageStats* out_stats);
 
 /*
- * Code stores (docs/decisions.md, 11): storage the processor reads as
- * memory (internal flash mapped as data, PSRAM) where modules' decoded
- * code is kept as code images, so it needs no RAM: a function without
- * records in RAM runs from its module's image. Every module the
- * interpreter loads has one, a program's or a loader's library
- * (wasm-rtos-vm decision 31). Added at start, before
- * programs load, and never removed. A store found more than three
- * quarters full is erased then; images are written again as programs
- * load. base stays valid and readable all the time; erase (NULL for RAM)
- * sets size bytes at offset, a multiple of erase_size, to be written
- * again; write writes data at offset, into bytes erased before.
- */
-typedef struct OsCodeStore
-{
-    WmPart part;   /* os_code_store */
-    uint32_t priority;
-    void* context;
-    const uint8_t* base;
-    uint32_t size;
-    uint32_t erase_size;
-    int (*erase)(void* context, uint32_t offset, uint32_t size);
-    int (*write)(void* context, uint32_t offset, const void* data, uint32_t size);
-} OsCodeStore;
-
-#ifndef OS_CODE_MAX_STORES
-#define OS_CODE_MAX_STORES 2U
-#endif
-/*
- * The scheduler writes an image only when no task is ready and none is due
- * sooner than this: writing one takes a while (128 ms for CoreMark's on an
- * ESP32), and a task waking meanwhile would wake late.
- */
-#ifndef OS_CODE_QUIET_MS
-#define OS_CODE_QUIET_MS 500U
-#endif
-
-int os_code_store_priority(const OsCodeStore* store, uint32_t priority);
-typedef struct OsCodeStoreStats
-{
-    uint32_t priority;
-    uint32_t size;
-    uint32_t used;   /* bytes of images and their headers */
-    uint32_t images; /* images in it, of this firmware or an older one */
-    uint32_t mapped; /* modules mapped from it since the store was added */
-} OsCodeStoreStats;
-int os_code_store_get_stats(const OsCodeStore* store, OsCodeStoreStats* out_stats);
-
-/*
  * Where programs' stdout (fd 1) and stderr (fd 2) go. write gets the id of
  * the task that wrote, so a platform can keep a log per program, send it to
  * a UART, or both. Without a port, output goes to the C library's stdout
@@ -813,15 +766,15 @@ int os_task_swap_out(OsTaskHandle task);
  * swapped out; with still no room the task waits, swapped out, until RAM
  * is given up: a task ends, is deleted or swaps out, or the host says so
  * (os_memory_freed); -WM_ENOMEM here. A running task short of
- * heap for its code waits the same way. Any other failure (the page
+ * heap for its stack or its memory waits the same way. Any other failure (the page
  * store's) ends it with OS_TASK_EXIT_WASM_ERROR and the error phase
  * "swap_in".
  */
 int os_task_swap_in(OsTaskHandle task);
 
 /*
- * The host gave RAM up (freed a buffer of its own, trimmed the code cache):
- * tasks waiting for memory try again. Not from an interrupt.
+ * The host gave RAM up (freed a buffer of its own): tasks waiting for
+ * memory try again. Not from an interrupt.
  */
 void os_memory_freed(void);
 
@@ -864,21 +817,21 @@ int os_task_get_return_values(
  * each of its allocations); otherwise
  * it is 0 and total_bytes
  * leaves that metadata out. A program's module shared by its processes,
- * host functions and WASI's are the engine's, in no task's. Predecoded code is a cache every
- * task shares: made at a function's first call, dropped when memory is
- * short; code_bytes is the part of it the task's module holds now, counted
- * in no task's interpreter_bytes.
+ * host functions and WASI's are the engine's, in no task's. code_bytes is
+ * what the loop made of the module's code when it was loaded, beside the
+ * module's own bytes: part of interpreter_bytes when the module is the
+ * task's own, of no task's when processes share it.
  */
 typedef struct OsTaskMemoryUsage
 {
-    uint32_t stack_bytes;            /* interpreter value stack now: it grows as calls need (vm decision 27) */
+    uint32_t stack_bytes;            /* interpreter stack now, values and calls: it grows as calls need (vm decision 27) */
     uint32_t stack_limit_bytes;      /* what it may grow to: the size the task was given */
     uint32_t stack_peak_bytes;       /* the most of it the task has used, also after it ends */
     uint32_t linear_memory_bytes;    /* the program's linear memory, with spare room from memory.grow */
     uint32_t resident_memory_bytes;  /* the part of it in RAM now: all of it, or the pages touched when paged */
     uint32_t stored_memory_bytes;    /* the part of it only a page store holds */
     uint32_t block_memory_bytes;     /* with a page store: all of it while it is one block, reached at full speed; else 0 */
-    uint32_t code_bytes;             /* its module's predecoded code made so far (a cache tasks share, not in interpreter_bytes) */
+    uint32_t code_bytes;             /* what the loop made of its module's code, beside the module's bytes */
     uint32_t interpreter_bytes;      /* all interpreter allocations, see above */
     uint32_t interpreter_peak_bytes; /* the most interpreter_bytes has been */
     uint32_t image_bytes;            /* kernel copy of the module; 0 when it runs in place or the host owns it */

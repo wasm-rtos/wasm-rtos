@@ -218,12 +218,10 @@ int os_schedule(void)
     if (task == NULL)
     {
         g_os.current_task = NULL;
-        /* Nothing to run, and nothing due for a while: time to write a program's code image. */
-        if (g_os.code != NULL && os_get_next_wakeup_ms() >= OS_CODE_QUIET_MS)
-        {
-            (void)g_os.code->write_pending();
-        }
-        /* Or a frame of a sleeping task's memory to the page store, ahead of need (decision 13). */
+        /*
+         * Nothing to run, and nothing due for a while: a frame of a sleeping task's memory goes to the page
+         * store, ahead of need (decision 13).
+         */
         if (g_os.page != NULL && os_get_next_wakeup_ms() >= OS_PAGE_CLEAN_QUIET_MS)
         {
             (void)g_os.page->clean_one();
@@ -498,63 +496,47 @@ void os_clear_queue_wait(OsTaskHandle task)
 
 int os_prepare_wait_return(OsTaskHandle task, uint32_t* raw_return)
 {
-    uint8_t* stack_start = NULL;
-    uint32_t stack_bytes = 0U;
-    uint8_t* return_address = (uint8_t*)raw_return;
-
     if (task == NULL || raw_return == NULL || task->wasm_runtime == NULL)
     {
         return -WM_EINVAL;
     }
-
-    /* The stack as it is now: it moves when it grows (wm_runtime_stack), so the place is kept as an offset. */
-    stack_start = wm_runtime_stack(task->wasm_runtime, &stack_bytes);
-    if (return_address < stack_start || return_address + sizeof(uint32_t) > stack_start + stack_bytes)
+    /*
+     * The call that runs in the task, not one of another task's program. The slot itself is not kept: the stack
+     * moves when it grows, and a restored task may run in another loop, its stack laid out anew.
+     */
+    if (raw_return != wm_answer(task->wasm_runtime))
     {
         return -WM_EFAULT;
     }
 
     task->wait_has_return_slot = 1U;
-    task->wait_return_offset = (uint32_t)(return_address - stack_start);
     return 0;
 }
 
 void os_clear_wait_return(OsTaskHandle task)
 {
-    if (task == NULL)
+    if (task != NULL)
     {
-        return;
+        task->wait_has_return_slot = 0U;
     }
-
-    task->wait_has_return_slot = 0U;
-    task->wait_return_offset = 0U;
 }
 
 static void os_write_wait_return(OsTaskHandle task, uint32_t value)
 {
-    uint8_t* stack_start = NULL;
-    uint32_t stack_bytes = 0U;
-
-    if (task != NULL && task->swapped && task->wait_has_return_slot)
+    if (task == NULL || !task->wait_has_return_slot)
+    {
+        return;
+    }
+    if (task->swapped)
     {
         /* Written into the stack when the task comes back. */
         task->swap_return_pending = 1U;
-        task->swap_return_offset = task->wait_return_offset;
         task->swap_return_value = value;
-        return;
     }
-
-    if (task == NULL || !task->wait_has_return_slot || task->wasm_runtime == NULL)
+    else if (task->wasm_runtime != NULL)
     {
-        return;
+        *wm_answer(task->wasm_runtime) = value;
     }
-
-    stack_start = wm_runtime_stack(task->wasm_runtime, &stack_bytes);
-    if (stack_bytes < sizeof(uint32_t) || task->wait_return_offset > stack_bytes - sizeof(uint32_t))
-    {
-        return;
-    }
-    memcpy(stack_start + task->wait_return_offset, &value, sizeof(uint32_t));
 }
 
 static void os_update_time_events(void)
@@ -724,13 +706,6 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
     }
     wm_set_fuel(task->wasm_runtime,
                 OS_TASK_SLICE_FUEL > 0xFFFFFFFFULL ? 0xFFFFFFFFU : (uint32_t)OS_TASK_SLICE_FUEL);
-    /*
-     * Idle tasks make no records of their own (vm decision 21): they use what
-     * others made and run the rest in place, taking no memory or time from
-     * them for code. Set at every slice, it follows every change of priority:
-     * set, inherited through a mutex, restored from a snapshot.
-     */
-    wm_set_makes_code(task->wasm_runtime, task->priority > OS_TASK_PRIORITY_IDLE);
     task->fuel_taken_back = 0U;
     if (g_os.preempt_requested)
     {
@@ -783,8 +758,8 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
     }
 
     /*
-     * No heap for its code: a task left alone leaves RAM for it first, as for a task coming back from swap, and it
-     * tries again in its next slice (decision 19).
+     * No heap for its stack to grow or for a frame of its memory: a task left alone leaves RAM for it first, as for
+     * a task coming back from swap, and it tries again in its next slice (decision 19).
      */
     if (result == WM_STOP_MEMORY && g_os.page != NULL && g_os.page->swap_out_one(task))
     {
@@ -795,8 +770,8 @@ static OsTaskRunResult os_run_task_slice(OsTaskHandle task)
     }
 
     /*
-     * The program touched a frame the page store reads in the background, or found no heap for its code: it
-     * waits, for the read or for RAM a task gives up (decision 19, wait_bits), and goes on where it stood.
+     * The program touched a frame the page store reads in the background, or found no heap: it waits, for the
+     * read or for RAM a task gives up (decision 19, wait_bits), and goes on where it stood.
      */
     if ((result == WM_STOP_PAGE || result == WM_STOP_MEMORY) && os_page_wait_begin(task) == 0)
     {

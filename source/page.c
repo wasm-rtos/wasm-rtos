@@ -161,8 +161,6 @@ typedef struct OsPageState
 
 static OsPageState g_page;
 
-/* Not exhaustion (EIO): dropping the code cache and trying again would not bring the frame back. */
-
 /* The store a slot is on, and the slot within it; NULL when no store present has it. */
 /* Whether the store's slots have method (an optional one may be NULL). */
 static inline int os_page_io_has(const OsPageStore* store, uint32_t method)

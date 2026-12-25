@@ -34,16 +34,6 @@ enum
 
 /* A program processes share (program.c). */
 typedef struct OsProgram OsProgram;
-/*
- * Code stores' part in the rest of the kernel (decision 11): there once a
- * host adds one (os_code_store_add), NULL before; a build whose host adds
- * none carries none of them.
- */
-typedef struct OsCodeHooks
-{
-    int (*write_pending)(void);
-    void (*shutdown)(void);
-} OsCodeHooks;
 
 /* A process's state (os_task_spawn): only tasks started so have one, freed with the task. */
 typedef struct OsProcess
@@ -339,8 +329,6 @@ typedef struct OsState
     const OsFsHooks* fs;
     /* Paging and swapping, once a page store is set (OsPageHooks). */
     const OsPageHooks* page;
-    /* Code stores, once one is added (OsCodeHooks). */
-    const OsCodeHooks* code;
     /* Processes, once added (OsProcessHooks). */
     const OsProcessHooks* proc;
     /* Profiling, once added (decision 22): an import linked, a slice run. */
@@ -397,8 +385,8 @@ struct OsTask
     uint8_t wait_clear_on_exit;
     uint8_t wait_for_all;
     uint8_t wait_has_timeout;
+    /* The program's import returns what the wait ends with: written then, where the interpreter says (wm_answer). */
     uint8_t wait_has_return_slot;
-    uint32_t wait_return_offset;
     OsWaitReturnKind wait_return_kind;
     uint32_t last_wait_value;
     int last_wait_status;
@@ -459,7 +447,6 @@ struct OsTask
     OsPageImage swap_image;
     /* What a wait delivered while swapped out, applied when it comes back. */
     uint8_t swap_return_pending;
-    uint32_t swap_return_offset;
     uint32_t swap_return_value;
 
     /* The loader that built it (decision 16) and what it made, or NULL for the kernel's own. */
@@ -597,7 +584,6 @@ int os_page_store_add_owned(OsOwnedPageStore* store, uint32_t priority);
 const OsPageStore* os_page_store_for_io(const WmObject* io);
 const OsPageStore* os_page_store_for_part(const WmPart* owner);
 int os_page_store_compressed(OsPageStore* out_store, void* region, uint32_t bytes);
-int os_code_store_add(const OsCodeStore* store, uint32_t priority);
 int os_output_port_set(const OsOutputPort* port);
 int os_clock_port_set(const OsClockPort* port);
 void os_clock_port_clear(void);

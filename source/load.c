@@ -172,10 +172,10 @@ static int os_task_build(
     kept = task->swapped ? os_task_kept_memory(task) : NULL;
 
     /*
-     * At most: the stack starts small and grows as calls need (vm decision 27). Frames: one per 64 bytes of
-     * stack, enough for calls that keep a few values each.
+     * At most stack_size bytes, values and return addresses together, so no room beside it for the latter: the
+     * stack starts small and grows as calls need (vm decision 27).
      */
-    task->wasm_runtime = wm_runtime_new(task->store, stack_size, stack_size / 64U < 32U ? 32U : stack_size / 64U);
+    task->wasm_runtime = wm_runtime_new(task->store, stack_size, 0U);
     if (task->wasm_runtime == NULL)
     {
         return -WM_ENOMEM;
@@ -272,8 +272,7 @@ int os_task_create_wasm(
     /*
      * Short of RAM: a task left alone swaps out and the task is built again, on the memory its store kept if it
      * has one; back from swap its state is read in the same try, so short of RAM there it gets room too
-     * (decision 19). The code cache is the interpreter's: it gives up records itself, one at a time, for what
-     * it makes, the tail a swap-out writes by included.
+     * (decision 19).
      */
     for (;;)
     {
