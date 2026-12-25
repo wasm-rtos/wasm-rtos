@@ -2745,8 +2745,21 @@ in each:
 | fib(24), ms | 304 | 276 | 929 |
 | 500 round trips through queues, ms | 59 | 53 | 68 |
 | Flash, bytes | 214,440 | 202,536 | 176,552 |
+| Small programs at once | 11 | 10 | 12 |
+
+An ESP32 (240 MHz, code from flash, one layout), 26 of 26 in each:
+
+| | Before | Tape | In place |
+|---|---:|---:|---:|
+| CoreMark | 14.57 | 18.46 | 5.56 |
+| fib(24), ms | 194 | 167 | 498 |
+| Flash, bytes | 465,056 | 448,632 | 421,128 |
+| Small programs at once | 24 | 20 | 24 |
+
+The tape holds fewer small programs: each of these is a module of its own with
+many entries, translated whole for one of them.
 
 Four programs, one working, two talking through a queue, one waiting in a
-function of 303 values, went as a saved system between that board and a
-computer with the other loop, over USB, every 1, 3 or 10 ms: 12 journeys, 636
-moves, the results of a run in one go each time. An ESP32 was not run yet.
+function of 303 values, went as a saved system between each of those boards and
+a computer with the other loop, every 1, 3 or 10 ms: 24 journeys, 1,272 moves,
+the results of a run in one go each time.
