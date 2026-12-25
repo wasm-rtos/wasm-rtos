@@ -253,7 +253,8 @@ typedef enum OsTaskExitReason
     OS_TASK_EXIT_WASM_ERROR
 } OsTaskExitReason;
 
-/* A task of the bytes, which the host keeps; entry NULL: _start, app_main or main; stack_size 0: the program's. */
+/* A task of the bytes, which the host keeps unchanged until the last task of them is deleted (they share the code); */
+/* entry NULL: _start, app_main or main; stack_size 0: the program's. */
 int      os_task_create(OsTaskHandle* out_task, uint8_t* wasm_bytes, uint32_t wasm_size,
                         const char* entry_function_name, const char* task_name, uint32_t stack_size,
                         uint32_t priority);

@@ -2764,3 +2764,35 @@ function of 303 values, went as a saved system between each of those boards and
 a computer with the other loop, and between the two boards, one on each loop
 and then the other way round, every 1, 3 or 10 ms: 36 journeys, 1,908 moves,
 the results of a run in one go each time.
+
+## 30. Tasks of the same bytes share a module
+
+**Decided and built (2026-12-25).**
+
+A module is code; what a program changes is its instance's: that is how
+WebAssembly divides them. Processes of one program have shared its module since
+decision 9; tasks the host creates (`os_task_create`) each loaded their own.
+With the tape, which translates a whole module when it loads, that took RAM: 20
+small tasks fit an ESP32 where 24 did before decision 29.
+
+Now they share one, kept with a count of its holders (`OsSharedModule`,
+`load.c`), found by where the bytes lie and their size. Not by contents, as
+programs are: the host owns these bytes, and only the same place is sure to be
+there as long as a task of it is.
+
+- The host leaves the bytes unchanged until the last task created from them is
+  deleted; before, each task needed them as long as it lived.
+- A module is charged to no task (`interpreter_bytes`), as a process's is.
+
+Considered: looking for another task in the list that has the module, with no
+count. Wrong: a task being made is not in the list yet, and short of heap it
+has another swapped out, which then freed the module under it. `task_swap` makes
+a task at 129 amounts of heap beside another of the same bytes; with the count
+broken the memory checker stops it.
+
+Small tasks of one module at once, on the boards:
+
+| | Before 29 | Tape, 29 | Tape | In place, 29 | In place |
+|---|---:|---:|---:|---:|---:|
+| Black Pill | 11 | 10 | 16 | 12 | 16 |
+| ESP32 | 24 | 20 | 33 | 24 | 34 |

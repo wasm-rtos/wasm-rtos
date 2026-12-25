@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Tasks of the same bytes share a module** (decision 30), as processes of one program do: 33 small tasks at once
+  on an ESP32 instead of 20. The bytes given to `os_task_create` stay unchanged until the last task of them is
+  deleted; a module is charged to no task.
+
 - **The interpreter's two loops** (decision 29; wasm-rtos-vm decision 73): a system lists `wm_loop_tape` (fast) or
   `wm_loop_place` (small) where it listed `wm_fast`, and no program loads without one. A task or a whole system
   saved on one goes on on the other. A program takes about half the RAM it did. **Gone**: code stores

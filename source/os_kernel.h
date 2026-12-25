@@ -35,6 +35,16 @@ enum
 /* A program processes share (program.c). */
 typedef struct OsProgram OsProgram;
 
+/* A module that tasks the host created from the same bytes share (load.c). */
+typedef struct OsSharedModule
+{
+    struct OsSharedModule* next;
+    WmModule* module;
+    const uint8_t* bytes;
+    uint32_t size;
+    uint32_t references;
+} OsSharedModule;
+
 /* A process's state (os_task_spawn): only tasks started so have one, freed with the task. */
 typedef struct OsProcess
 {
@@ -329,6 +339,7 @@ typedef struct OsState
     const OsFsHooks* fs;
     /* Paging and swapping, once a page store is set (OsPageHooks). */
     const OsPageHooks* page;
+    OsSharedModule* shared_modules;
     /* Processes, once added (OsProcessHooks). */
     const OsProcessHooks* proc;
     /* Profiling, once added (decision 22): an import linked, a slice run. */
@@ -418,6 +429,8 @@ struct OsTask
 
     WmRuntime* wasm_runtime;
     WmModule* wasm_module;
+    /* The hold on it of a task the host created; NULL for a process, whose program holds it. */
+    OsSharedModule* shared_module;
     WmInstance* wasm_instance;
     WmFunc* wasm_entry_function;
     /* The entry function's results, in slots, written when it returns. */

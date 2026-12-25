@@ -220,6 +220,10 @@ void os_shutdown(void);
  * with -WM_EBADPROGRAM and os_get_last_error_result() names the first
  * missing import. Short of RAM, room is made as for os_task_swap_in (a task
  * left alone may be swapped out); with still none, -WM_ENOMEM.
+ *
+ * The bytes stay where they are, unchanged, until the last task created
+ * from them is deleted: those tasks share one module, each with a memory,
+ * a stack and globals of its own.
  */
 int os_task_create(
     OsTaskHandle* out_task,
@@ -811,16 +815,17 @@ int os_task_get_return_values(
 /*
  * RAM a task uses, in bytes. stack, linear memory and code are measured
  * exactly in every build. interpreter_bytes is everything the interpreter
- * allocated for the task, its store's (decision 18: stack, memory, the
- * module it parsed for itself, tables, names, types and the like), and
+ * allocated for the task, its store's (decision 18: stack, memory, its
+ * instance, tables and the like), and
  * needs the interpreter built with WM_STORE_BYTES=1 (a header before
  * each of its allocations); otherwise
  * it is 0 and total_bytes
- * leaves that metadata out. A program's module shared by its processes,
+ * leaves that metadata out. Modules,
  * host functions and WASI's are the engine's, in no task's. code_bytes is
  * what the loop made of the module's code when it was loaded, beside the
- * module's own bytes: part of interpreter_bytes when the module is the
- * task's own, of no task's when processes share it.
+ * module's own bytes: of no task's interpreter_bytes, as the module is
+ * shared by the program's processes, or by the tasks created from the same
+ * bytes.
  */
 typedef struct OsTaskMemoryUsage
 {
