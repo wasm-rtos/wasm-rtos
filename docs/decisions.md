@@ -2734,4 +2734,19 @@ On the computer, `-O2`, under the kernel: CoreMark's program 4.85 ms before,
 same 1,241 slices. CoreMark swapped out and back: 43 and 258 us before, 59 and
 185 on the tape, 40 and 65 in place. The deepest use of the C stack, a program
 that starts another from a file: 2.1 KiB on the tape, 1.8 in place, about 2.5
-before (Cortex-M4). The boards were not run yet.
+before (Cortex-M4).
+
+A Black Pill (STM32F411, 100 MHz), the board checks' firmware, 25 of 25 passed
+in each:
+
+| | Before | Tape | In place |
+|---|---:|---:|---:|
+| CoreMark | 11.00 | 12.25 | 3.08 |
+| fib(24), ms | 304 | 276 | 929 |
+| 500 round trips through queues, ms | 59 | 53 | 68 |
+| Flash, bytes | 214,440 | 202,536 | 176,552 |
+
+Four programs, one working, two talking through a queue, one waiting in a
+function of 303 values, went as a saved system between that board and a
+computer with the other loop, over USB, every 1, 3 or 10 ms: 12 journeys, 636
+moves, the results of a run in one go each time. An ESP32 was not run yet.
